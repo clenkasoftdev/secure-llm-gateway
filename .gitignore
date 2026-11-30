@@ -1,0 +1,43 @@
+# --- OS / editors ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# --- .NET ---
+bin/
+obj/
+*.user
+*.suo
+TestResults/
+coverage*.xml
+*.trx
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+*.egg-info/
+
+# --- Terraform ---
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# lock file IS committed: .terraform.lock.hcl
+
+# --- Secrets / local config ---
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx

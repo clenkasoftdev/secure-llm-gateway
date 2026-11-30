@@ -1,0 +1,35 @@
+# Outbound HTTPS allowlist for this dev container, matched against the TLS server name (SNI).
+# Baked into the image at build time: edits take effect only after "Rebuild Container",
+# so nothing running in the workspace can widen it on its own.
+# One entry per line:
+#   api.example.com    exactly that name
+#   .example.com       example.com and every subdomain
+# SSH to GitHub (git@github.com) is allowed separately, by GitHub's published IP ranges.
+
+# GitHub: web, API, git over HTTPS, raw files, release downloads
+.github.com
+.githubusercontent.com
+
+# Claude Code: API, sign-in, token exchange
+api.anthropic.com
+claude.ai
+claude.com
+platform.claude.com
+
+# npm registry: Claude Code installs and Node.js packages
+registry.npmjs.org
+
+# VS Code server and extensions
+marketplace.visualstudio.com
+.gallerycdn.vsassets.io
+vscode.blob.core.windows.net
+update.code.visualstudio.com
+
+# NuGet (.NET)
+api.nuget.org
+
+# PyPI (Python)
+pypi.org
+files.pythonhosted.org
+
+# Project-specific domains below (private feeds, APIs the project calls)

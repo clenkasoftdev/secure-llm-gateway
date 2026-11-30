@@ -1,0 +1,166 @@
+openapi: 3.1.0
+info:
+  title: Guardrails Service
+  version: 1.0.0
+  description: |
+    Internal, stateless inspection service used by the gateway.
+    Inspects text in either direction (input to / output from an LLM provider),
+    redacts sensitive data and returns an allow/block decision.
+
+    Privacy invariant: responses never contain the original value of a finding.
+servers:
+  - url: http://guardrails:8000
+    description: Internal service address (never exposed publicly)
+
+paths:
+  /v1/inspect:
+    post:
+      operationId: inspect
+      summary: Inspect and redact a piece of text
+      parameters:
+        - $ref: '#/components/parameters/TraceParent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InspectRequest'
+            example:
+              direction: input
+              content: "Mail jane@example.com about IBAN DE89370400440532013000"
+              policy:
+                redact_pii: true
+                detect_injection: true
+                max_chars: 16000
+      responses:
+        '200':
+          description: Inspection completed (the decision may still be `block`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InspectResponse'
+              example:
+                decision: allow
+                content: "Mail <EMAIL_1> about IBAN <IBAN_1>"
+                findings:
+                  - { type: EMAIL, count: 1 }
+                  - { type: IBAN, count: 1 }
+                reasons: []
+        '422':
+          description: Request failed validation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /healthz:
+    get:
+      operationId: health
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Process is alive
+
+  /readyz:
+    get:
+      operationId: ready
+      summary: Readiness probe (detectors loaded)
+      responses:
+        '200':
+          description: Ready to serve traffic
+        '503':
+          description: Not ready
+
+components:
+  parameters:
+    TraceParent:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C Trace Context header, propagated from the gateway
+      schema:
+        type: string
+
+  schemas:
+    Direction:
+      type: string
+      enum: [input, output]
+
+    Policy:
+      type: object
+      additionalProperties: false
+      properties:
+        redact_pii:
+          type: boolean
+          default: true
+        detect_injection:
+          type: boolean
+          default: true
+          description: Only evaluated for direction=input
+        max_chars:
+          type: integer
+          minimum: 1
+          maximum: 200000
+          default: 16000
+
+    InspectRequest:
+      type: object
+      additionalProperties: false
+      required: [direction, content]
+      properties:
+        direction:
+          $ref: '#/components/schemas/Direction'
+        content:
+          type: string
+          maxLength: 200000
+        policy:
+          $ref: '#/components/schemas/Policy'
+
+    FindingType:
+      type: string
+      enum: [EMAIL, IBAN, CARD_NUMBER, PHONE, PROMPT_INJECTION]
+
+    Finding:
+      type: object
+      additionalProperties: false
+      required: [type, count]
+      properties:
+        type:
+          $ref: '#/components/schemas/FindingType'
+        count:
+          type: integer
+          minimum: 1
+
+    BlockReason:
+      type: string
+      enum: [MAX_CHARS_EXCEEDED, PROMPT_INJECTION_SUSPECTED]
+
+    InspectResponse:
+      type: object
+      additionalProperties: false
+      required: [decision, content, findings, reasons]
+      properties:
+        decision:
+          type: string
+          enum: [allow, block]
+        content:
+          type: string
+          description: Redacted content. Empty string when decision=block.
+        findings:
+          type: array
+          items:
+            $ref: '#/components/schemas/Finding'
+        reasons:
+          type: array
+          description: Populated when decision=block
+          items:
+            $ref: '#/components/schemas/BlockReason'
+
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }

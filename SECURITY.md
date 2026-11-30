@@ -1,0 +1,21 @@
+# Security Policy
+
+## Reporting a vulnerability
+
+Please **do not** open a public issue. Report vulnerabilities via GitLab's confidential issues (tick *"This issue is confidential"*) or by e-mail to the maintainer listed on the project page. You will receive an acknowledgement within 5 working days.
+
+## Security design summary
+
+- Guardrails **fail closed** — no inspection, no egress ([ADR-0005](docs/adr/0005-guardrails-fail-closed.md)).
+- Prompts and completions are **never persisted**; audit events hold metadata only ([ADR-0004](docs/adr/0004-no-prompt-persistence.md)).
+- Guardrails service is internal-only; not reachable from the internet.
+- No long-lived deployment credentials; CI uses OIDC workload identity federation ([ADR-0008](docs/adr/0008-keyless-deploy-gitlab-oidc.md)).
+- Containers run as non-root on minimal base images; images are scanned, carry an SBOM and are signed.
+
+## Known limitations
+
+- PII detection is deterministic (e-mail, IBAN, card numbers, phone). Names and free-form postal addresses are **not** detected in v1 ([ADR-0009](docs/adr/0009-deterministic-pii-detectors-first.md)).
+- Prompt-injection detection is heuristic and can be bypassed; it reduces risk, it does not eliminate it. Downstream systems must not grant LLM output elevated trust.
+- Rate limits are enforced per replica (in-memory) until a distributed limiter is introduced.
+
+A STRIDE threat model and an OWASP Top 10 for LLM Applications mapping will be added under `docs/`.
