@@ -1,0 +1,8 @@
+# Test-specific analyzer settings
+[*.cs]
+# Test names use underscores for readability: Blocked_input_never_reaches_provider
+dotnet_diagnostic.CA1707.severity = none
+# xUnit requires public test classes
+dotnet_diagnostic.CA1515.severity = none
+# Inline test data arrays are clearer than static fields
+dotnet_diagnostic.CA1861.severity = none

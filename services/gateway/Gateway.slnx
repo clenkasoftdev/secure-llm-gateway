@@ -4,4 +4,7 @@
     <Project Path="src/Gateway.Core/Gateway.Core.csproj" />
     <Project Path="src/Gateway.Infrastructure/Gateway.Infrastructure.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Gateway.UnitTests/Gateway.UnitTests.csproj" />
+  </Folder>
 </Solution>
