@@ -67,6 +67,8 @@ sequenceDiagram
 ### Redaction semantics
 
 - Detected values are replaced with typed, numbered placeholders: `<EMAIL_1>`, `<IBAN_1>`, `<EMAIL_2>`.
+- All messages of a request are inspected in **one** call (as `segments`), so numbering is consistent across the conversation: the same address is `<EMAIL_1>` in every message, and a different one is `<EMAIL_2>`. Inspecting messages one by one would reuse `<EMAIL_1>` for different values and mislead the model.
+- The gateway verifies that guardrails returns exactly as many segments as it sent; any mismatch is treated as a failure and fails closed.
 - Placeholders are **not** re-hydrated in the response. Re-hydration would require holding the original values in memory across the provider call and creates a mapping that is itself sensitive. Callers that need originals already have them.
 - Findings returned to the gateway contain **type and count only**, never the matched value, so sensitive data cannot leak via logs or audit events.
 
