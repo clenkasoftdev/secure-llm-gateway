@@ -1,0 +1,13 @@
+<Project>
+  <!-- Central package management: every version is pinned here, once. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup Label="Runtime">
+  </ItemGroup>
+
+  <ItemGroup Label="Testing">
+  </ItemGroup>
+</Project>
