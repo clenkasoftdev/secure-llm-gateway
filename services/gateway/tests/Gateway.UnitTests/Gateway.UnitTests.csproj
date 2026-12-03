@@ -18,5 +18,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Gateway.Core\Gateway.Core.csproj" />
+    <ProjectReference Include="..\..\src\Gateway.Infrastructure\Gateway.Infrastructure.csproj" />
   </ItemGroup>
 </Project>
