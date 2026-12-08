@@ -5,6 +5,7 @@
     <Project Path="src/Gateway.Infrastructure/Gateway.Infrastructure.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Gateway.ApiTests/Gateway.ApiTests.csproj" />
     <Project Path="tests/Gateway.UnitTests/Gateway.UnitTests.csproj" />
   </Folder>
 </Solution>

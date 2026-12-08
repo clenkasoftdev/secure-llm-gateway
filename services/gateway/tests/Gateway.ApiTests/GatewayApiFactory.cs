@@ -1,0 +1,140 @@
+using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
+using Gateway.Core.Guardrails;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+
+namespace Gateway.ApiTests;
+
+/// <summary>
+/// Hosts the real gateway in memory with the real Mock provider. Only the guardrails
+/// service is replaced, by <see cref="FakeGuardrails"/>, and all logs are captured.
+/// </summary>
+public sealed class GatewayApiFactory : WebApplicationFactory<Program>
+{
+    internal FakeGuardrails Guardrails { get; } = new();
+
+    internal CapturingLoggerProvider Logs { get; } = new();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        // Not "Development": tests must see the same error handling production clients see
+        // (no developer exception page, bad-request handling as in production).
+        builder.UseEnvironment("Testing");
+
+        // Capture everything, down to Trace, so the privacy test covers framework logs too.
+        builder.ConfigureLogging(logging =>
+        {
+            logging.SetMinimumLevel(LogLevel.Trace);
+            logging.AddProvider(Logs);
+        });
+
+        // Swap only the guardrails client. Everything else (validation, JSON options,
+        // problem details, Mock provider, options validation) is the production wiring.
+        builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IGuardrailsClient>();
+            services.AddSingleton<IGuardrailsClient>(Guardrails);
+        });
+    }
+}
+
+internal enum GuardrailsMode
+{
+    RedactEmails,
+    BlockInjection,
+    Unavailable,
+}
+
+/// <summary>
+/// Minimal stand-in for the guardrails service. Implements the contract's key semantics:
+/// e-mail addresses are redacted, and the same address gets the same placeholder across
+/// all segments of one call. Findings report type and count only.
+/// </summary>
+internal sealed partial class FakeGuardrails : IGuardrailsClient
+{
+    // Mutable, and shared by all tests of a class via IClassFixture. Safe because xUnit runs
+    // the tests WITHIN a class sequentially; each test sets the mode it needs first.
+    public GuardrailsMode Mode { get; set; } = GuardrailsMode.RedactEmails;
+
+    public Task<InspectionResult> InspectAsync(
+        InspectionDirection direction,
+        IReadOnlyList<string> segments,
+        CancellationToken cancellationToken)
+    {
+        InspectionResult result = Mode switch
+        {
+            GuardrailsMode.BlockInjection => new InspectionResult.Blocked(
+                ["PROMPT_INJECTION_SUSPECTED"], [new Finding("PROMPT_INJECTION", 1)]),
+            GuardrailsMode.Unavailable => new InspectionResult.Unavailable("timeout"),
+            _ => RedactEmails(segments),
+        };
+        return Task.FromResult(result);
+    }
+
+    private static InspectionResult.Allowed RedactEmails(IReadOnlyList<string> segments)
+    {
+        // One placeholder map for the whole call, so numbering is consistent across segments.
+        var placeholders = new Dictionary<string, string>(StringComparer.Ordinal);
+        var count = 0;
+        var redacted = segments
+            .Select(s => EmailPattern().Replace(s, m =>
+            {
+                count++;
+                if (!placeholders.TryGetValue(m.Value, out var placeholder))
+                {
+                    placeholder = $"<EMAIL_{placeholders.Count + 1}>";
+                    placeholders[m.Value] = placeholder;
+                }
+
+                return placeholder;
+            }))
+            .ToArray();
+
+        Finding[] findings = count > 0 ? [new Finding("EMAIL", count)] : [];
+        return new InspectionResult.Allowed(redacted, findings);
+    }
+
+    // Source-generated regex: compiled at build time, no runtime regex construction.
+    [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
+    private static partial Regex EmailPattern();
+}
+
+/// <summary>
+/// Collects every log entry: the formatted message, every structured value, and the exception.
+/// Structured values matter: a value can be logged as a property without appearing in the
+/// formatted text, and it would still end up in a log backend.
+/// </summary>
+internal sealed class CapturingLoggerProvider : ILoggerProvider
+{
+    // Concurrent: the app logs from request threads while the test reads.
+    private readonly ConcurrentQueue<string> _entries = new();
+
+    public IReadOnlyCollection<string> Entries => _entries;
+
+    public ILogger CreateLogger(string categoryName) => new CapturingLogger(_entries);
+
+    public void Dispose()
+    {
+    }
+
+    private sealed class CapturingLogger(ConcurrentQueue<string> entries) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var values = state is IEnumerable<KeyValuePair<string, object?>> pairs
+                ? string.Join(' ', pairs.Select(p => $"{p.Key}={p.Value}"))
+                : string.Empty;
+            entries.Enqueue($"{formatter(state, exception)} {values} {exception}");
+        }
+    }
+}
