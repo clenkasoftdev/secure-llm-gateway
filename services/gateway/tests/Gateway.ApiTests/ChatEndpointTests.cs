@@ -11,7 +11,7 @@ public sealed class ChatEndpointTests(GatewayApiFactory factory) : IClassFixture
 
     private async Task<(HttpStatusCode Status, string Body)> PostChatAsync(string json)
     {
-        using var client = factory.CreateClient();
+        using var client = factory.CreateCldotnetient();
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         using var response = await client.PostAsync(new Uri("/v1/chat", UriKind.Relative), content, TestContext.Current.CancellationToken);
         return (response.StatusCode, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
