@@ -1,0 +1,161 @@
+using Gateway.Core.Chat;
+using Gateway.Core.Guardrails;
+
+namespace Gateway.UnitTests.Chat;
+
+public sealed class ChatServiceTests
+{
+    private const string Email = "jane@example.com";
+
+    private static ChatRequest Request(params ChatMessage[] messages) => new(Model: null, messages, MaxOutputTokens: 100);
+
+    private static ChatRequest TwoMessageRequest() => Request(
+        new ChatMessage(ChatRole.System, "Be brief."),
+        new ChatMessage(ChatRole.User, $"Mail {Email}"));
+
+    private static InspectionResult.Allowed RedactEmail(IReadOnlyList<string> segments) => new(
+        segments.Select(s => s.Replace(Email, "<EMAIL_1>", StringComparison.Ordinal)).ToArray(),
+        [new Finding("EMAIL", 1)]);
+
+    [Fact]
+    public async Task Provider_receives_redacted_messages_only()
+    {
+        var guardrails = new FakeGuardrailsClient().Then(RedactEmail).ThenAllowUnchanged();
+        var provider = new RecordingProvider();
+        var sut = new ChatService(guardrails, provider);
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        var succeeded = Assert.IsType<ChatOutcome.Succeeded>(outcome);
+        Assert.NotNull(provider.LastRequest);
+        Assert.All(provider.LastRequest.Messages, m => Assert.DoesNotContain(Email, m.Content, StringComparison.Ordinal));
+        Assert.Equal("Mail <EMAIL_1>", provider.LastRequest.Messages[1].Content);
+        Assert.Equal(ChatRole.System, provider.LastRequest.Messages[0].Role);
+        Assert.Equal(new[] { new Finding("EMAIL", 1) }, succeeded.Completion.InputFindings);
+    }
+
+    [Fact]
+    public async Task All_messages_are_inspected_in_one_call_then_output_once()
+    {
+        var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged();
+        var sut = new ChatService(guardrails, new RecordingProvider());
+
+        await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, guardrails.Calls.Count);
+        Assert.Equal(InspectionDirection.Input, guardrails.Calls[0].Direction);
+        Assert.Equal(new[] { "Be brief.", $"Mail {Email}" }, guardrails.Calls[0].Segments);
+        Assert.Equal(InspectionDirection.Output, guardrails.Calls[1].Direction);
+        Assert.Equal(new[] { $"reply to: Mail {Email}" }, guardrails.Calls[1].Segments);
+    }
+
+    [Fact]
+    public async Task Output_is_returned_as_redacted_by_guardrails()
+    {
+        var guardrails = new FakeGuardrailsClient()
+            .ThenAllowUnchanged()
+            .Then(_ => new InspectionResult.Allowed(["clean output"], [new Finding("PHONE", 2)]));
+        var sut = new ChatService(guardrails, new RecordingProvider());
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        var completion = Assert.IsType<ChatOutcome.Succeeded>(outcome).Completion;
+        Assert.Equal("clean output", completion.Content);
+        Assert.Equal("test-model", completion.Model);
+        Assert.Equal(new TokenUsage(10, 5), completion.Usage);
+        Assert.Equal(new[] { new Finding("PHONE", 2) }, completion.OutputFindings);
+    }
+
+    [Fact]
+    public async Task Blocked_input_never_reaches_provider()
+    {
+        var guardrails = new FakeGuardrailsClient()
+            .Then(_ => new InspectionResult.Blocked(["PROMPT_INJECTION_SUSPECTED"], [new Finding("PROMPT_INJECTION", 1)]));
+        var provider = new RecordingProvider();
+        var sut = new ChatService(guardrails, provider);
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        var blocked = Assert.IsType<ChatOutcome.Blocked>(outcome);
+        Assert.Equal(InspectionDirection.Input, blocked.Direction);
+        Assert.Equal(new[] { "PROMPT_INJECTION_SUSPECTED" }, blocked.Reasons);
+        Assert.Equal(0, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task Unavailable_input_inspection_fails_closed()
+    {
+        var guardrails = new FakeGuardrailsClient().Then(_ => new InspectionResult.Unavailable("timeout"));
+        var provider = new RecordingProvider();
+        var sut = new ChatService(guardrails, provider);
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.GuardrailsUnavailable(InspectionDirection.Input, "timeout"), outcome);
+        Assert.Equal(0, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task Segment_count_mismatch_fails_closed()
+    {
+        var guardrails = new FakeGuardrailsClient().Then(_ => new InspectionResult.Allowed(["only one"], []));
+        var provider = new RecordingProvider();
+        var sut = new ChatService(guardrails, provider);
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.IsType<ChatOutcome.GuardrailsUnavailable>(outcome);
+        Assert.Equal(0, provider.CallCount);
+    }
+
+    [Fact]
+    public async Task Blocked_output_is_not_returned()
+    {
+        var guardrails = new FakeGuardrailsClient()
+            .ThenAllowUnchanged()
+            .Then(_ => new InspectionResult.Blocked(["MAX_CHARS_EXCEEDED"], []));
+        var sut = new ChatService(guardrails, new RecordingProvider());
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        var blocked = Assert.IsType<ChatOutcome.Blocked>(outcome);
+        Assert.Equal(InspectionDirection.Output, blocked.Direction);
+    }
+
+    [Fact]
+    public async Task Unavailable_output_inspection_fails_closed()
+    {
+        var guardrails = new FakeGuardrailsClient()
+            .ThenAllowUnchanged()
+            .Then(_ => new InspectionResult.Unavailable("status 503"));
+        var sut = new ChatService(guardrails, new RecordingProvider());
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.GuardrailsUnavailable(InspectionDirection.Output, "status 503"), outcome);
+    }
+
+    [Fact]
+    public async Task Provider_failure_maps_to_provider_failed_without_output_inspection()
+    {
+        var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged();
+        var provider = new RecordingProvider { ThrowOnCall = new HttpRequestException("boom") };
+        var sut = new ChatService(guardrails, provider);
+
+        var outcome = await sut.CompleteAsync(TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.ProviderFailed("recording", nameof(HttpRequestException)), outcome);
+        Assert.Single(guardrails.Calls);
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_propagates()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged();
+        var sut = new ChatService(guardrails, new RecordingProvider());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sut.CompleteAsync(TwoMessageRequest(), cts.Token));
+    }
+}

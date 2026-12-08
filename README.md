@@ -72,7 +72,7 @@ The provider receives `Mail <EMAIL_1> about IBAN <IBAN_1>`; the response include
 ## Roadmap
 
 - [x] Architecture, ADRs, service contract
-- [ ] Gateway core API + Mock provider + tests
+- [x] Gateway core API + Mock provider + tests
 - [ ] Guardrails service + tests
 - [ ] Authentication, rate limiting, budgets
 - [ ] GitLab CI: parent/child pipelines, SAST, dependency, secret & container scanning

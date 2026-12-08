@@ -1,0 +1,113 @@
+using Gateway.Core.Chat;
+using Gateway.Core.Guardrails;
+using Microsoft.AspNetCore.Http.HttpResults;
+
+namespace Gateway.Api.Chat;
+
+internal static partial class ChatEndpoints
+{
+    // Stable, machine-readable problem types (RFC 9457). Clients branch on "type", not on the
+    // human-readable "title", so titles can be reworded without breaking anyone.
+    public const string BlockedProblemType = "urn:secure-llm-gateway:problem:blocked";
+    public const string GuardrailsUnavailableProblemType = "urn:secure-llm-gateway:problem:guardrails-unavailable";
+    public const string ProviderFailedProblemType = "urn:secure-llm-gateway:problem:provider-failed";
+
+    public static IEndpointRouteBuilder MapChatEndpoints(this IEndpointRouteBuilder app)
+    {
+        app.MapPost("/v1/chat", HandleAsync)
+            .WithName("CreateChatCompletion")
+            .Accepts<ChatRequestDto>("application/json");
+
+        return app;
+    }
+
+    // The typed Results<...> union lists every response this endpoint can produce; the compiler
+    // rejects returning anything else, and OpenAPI tooling can read the possible responses from it.
+    private static async Task<Results<Ok<ChatResponseDto>, ValidationProblem, ProblemHttpResult>> HandleAsync(
+        ChatRequestDto body,
+        ChatService chat,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        if (!ChatRequestValidator.TryValidate(body, out var request, out var errors))
+        {
+            return TypedResults.ValidationProblem(errors);
+        }
+
+        var outcome = await chat.CompleteAsync(request!, cancellationToken).ConfigureAwait(false);
+        var logger = loggerFactory.CreateLogger(typeof(ChatEndpoints));
+
+        // Each outcome maps to exactly one status code, chosen so a client can tell what to do:
+        //   422 – the content itself was refused: retrying the same request will fail again.
+        //   503 – our safety dependency is down: retry later (fail closed, ADR-0005).
+        //   502 – the upstream provider failed: retry later, or try another model.
+        switch (outcome)
+        {
+            case ChatOutcome.Succeeded succeeded:
+                return TypedResults.Ok(ToResponse(succeeded.Completion));
+
+            case ChatOutcome.Blocked blocked:
+                // Reasons and finding types/counts are returned so the client knows WHY it was
+                // blocked. Matched values never are: they are not in the outcome at all (ADR-0004).
+                LogBlocked(logger, blocked.Direction, blocked.Reasons);
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status422UnprocessableEntity,
+                    type: BlockedProblemType,
+                    title: "Request blocked by guardrails policy",
+                    extensions: new Dictionary<string, object?>
+                    {
+                        ["direction"] = ToWire(blocked.Direction),
+                        ["reasons"] = blocked.Reasons,
+                        ["findings"] = ToDto(blocked.Findings),
+                    });
+
+            case ChatOutcome.GuardrailsUnavailable unavailable:
+                // The internal reason (e.g. "status 500", "HttpRequestException") is logged but not
+                // returned: it describes our internals, which callers do not need to know.
+                LogGuardrailsUnavailable(logger, unavailable.Direction, unavailable.Reason);
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    type: GuardrailsUnavailableProblemType,
+                    title: "Guardrails unavailable; request rejected (fail closed)");
+
+            case ChatOutcome.ProviderFailed failed:
+                LogProviderFailed(logger, failed.Provider, failed.ErrorType);
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status502BadGateway,
+                    type: ProviderFailedProblemType,
+                    title: "LLM provider call failed");
+
+            // Unreachable while ChatOutcome stays a closed set. If a case is ever added without
+            // being handled here, this fails loudly (500) instead of returning something wrong.
+            default:
+                throw new InvalidOperationException($"Unhandled outcome {outcome.GetType().Name}.");
+        }
+    }
+
+    private static ChatResponseDto ToResponse(ChatCompletion completion) => new(
+        Id: $"chat_{Guid.NewGuid():N}",
+        Model: completion.Model,
+        Message: new ChatMessageDto("assistant", completion.Content),
+        Usage: new UsageDto(completion.Usage.InputTokens, completion.Usage.OutputTokens),
+        Guardrails: new GuardrailsSummaryDto(ToDto(completion.InputFindings), ToDto(completion.OutputFindings)));
+
+    private static FindingDto[] ToDto(IReadOnlyList<Finding> findings) =>
+        findings.Select(f => new FindingDto(f.Type, f.Count)).ToArray();
+
+    private static string ToWire(InspectionDirection direction) =>
+        direction == InspectionDirection.Input ? "input" : "output";
+
+    // Logs carry direction, reasons, provider and error type only — never message content.
+
+    [LoggerMessage(EventId = 1001, Level = LogLevel.Information,
+        Message = "Chat request blocked on {Direction}: {Reasons}")]
+    private static partial void LogBlocked(ILogger logger, InspectionDirection direction, IReadOnlyList<string> reasons);
+
+    [LoggerMessage(EventId = 1002, Level = LogLevel.Warning,
+        Message = "Chat request rejected, guardrails unavailable on {Direction}: {Reason}")]
+    private static partial void LogGuardrailsUnavailable(ILogger logger, InspectionDirection direction, string reason);
+
+    [LoggerMessage(EventId = 1003, Level = LogLevel.Error,
+        Message = "LLM provider {Provider} failed with {ErrorType}")]
+    private static partial void LogProviderFailed(ILogger logger, string provider, string errorType);
+}
