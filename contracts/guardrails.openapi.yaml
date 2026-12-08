@@ -116,7 +116,7 @@ components:
     InspectRequest:
       type: object
       additionalProperties: false
-      required: [direction, content]
+      required: [direction, segments]
       properties:
         direction:
           $ref: '#/components/schemas/Direction'
@@ -152,7 +152,7 @@ components:
     InspectResponse:
       type: object
       additionalProperties: false
-      required: [decision, content, findings, reasons]
+      required: [decision, segments, findings, reasons]
       properties:
         decision:
           type: string
