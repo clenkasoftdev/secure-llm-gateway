@@ -19,3 +19,4 @@ Please **do not** open a public issue. Report vulnerabilities via GitLab's confi
 - Rate limits are enforced per replica (in-memory) until a distributed limiter is introduced.
 
 A STRIDE threat model and an OWASP Top 10 for LLM Applications mapping will be added under `docs/`.
+- Phone numbers are detected only with a phone-specific signal (`+`, a leading trunk `0`, an area code in parentheses, or the North American `555-123-4567` layout). Plain digit runs are not treated as phone numbers, to avoid flagging order numbers and references.

@@ -1,0 +1,80 @@
+[project]
+name = "guardrails"
+version = "0.1.0"
+description = "Internal inspection service: PII redaction and prompt-injection heuristics for secure-llm-gateway"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18",          # HTTP client used by FastAPI/Starlette TestClient
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "pyyaml>=6.0",           # contract test reads contracts/guardrails.openapi.yaml
+    "ruff>=0.8",
+    "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# ---------------------------------------------------------------------------
+# Lint: ruff replaces flake8, isort, pyupgrade and bandit in one fast tool.
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes: unused imports, undefined names
+    "I",        # isort: import order
+    "N",        # pep8-naming
+    "UP",       # pyupgrade: modern syntax for the target version
+    "B",        # bugbear: likely bugs and design problems
+    "S",        # bandit: security issues
+    "SIM",      # simplifications
+    "C4",       # comprehensions
+    "PT",       # pytest style
+    "RUF",      # ruff-specific rules
+    "PLE2502",  # bidirectional control characters in source ("Trojan Source")
+    "PLE2515",  # zero-width space written literally instead of as an escape
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]   # assert is how pytest works
+
+# ---------------------------------------------------------------------------
+# Types: strict mode is the Python equivalent of warnings-as-errors.
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.13"
+strict = true
+mypy_path = "src"
+packages = ["guardrails", "tests"]
+plugins = ["pydantic.mypy"]
+
+# ---------------------------------------------------------------------------
+# Tests and coverage
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+
+[tool.coverage.run]
+source = ["guardrails"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
