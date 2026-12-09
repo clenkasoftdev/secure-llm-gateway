@@ -46,6 +46,8 @@ select = [
     "C4",       # comprehensions
     "PT",       # pytest style
     "RUF",      # ruff-specific rules
+    "PLE2502",  # bidirectional control characters in source ("Trojan Source")
+    "PLE2515",  # zero-width space written literally instead of as an escape
 ]
 
 [tool.ruff.lint.per-file-ignores]
