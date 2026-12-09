@@ -2,7 +2,7 @@
 
 import re
 
-from guardrails.detectors.base import PatternDetector
+from guardrails.detectors.base import PatternDetector, longest_valid_prefix
 from guardrails.models import FindingType
 
 # Country code, two check digits, then the account part: compact or in the printed format
@@ -28,16 +28,10 @@ def is_valid_iban(compact: str) -> bool:
 
 
 def _accept(candidate: str) -> str | None:
-    # The optional groups in the pattern are greedy, so in "DE89 ... 0130 00 is" the match can
-    # swallow the following word ("DE89 ... 00 is"), and the checksum fails. Dropping trailing
-    # space-separated groups one at a time recovers the real IBAN instead of missing it.
-    text = candidate
-    while True:
-        if is_valid_iban(text.replace(" ", "")):
-            return text
-        if " " not in text:
-            return None
-        text = text.rsplit(" ", 1)[0]
+    # The pattern can swallow a following word ("... 0130 00 today"); see longest_valid_prefix.
+    return longest_valid_prefix(
+        candidate, lambda text: is_valid_iban(text.replace(" ", "")), separators=" "
+    )
 
 
 IBAN_DETECTOR = PatternDetector(FindingType.IBAN, _IBAN, _accept)

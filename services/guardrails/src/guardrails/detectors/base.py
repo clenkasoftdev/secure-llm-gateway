@@ -41,6 +41,27 @@ class Detector(Protocol):
 Accept = Callable[[str], str | None]
 
 
+def longest_valid_prefix(
+    candidate: str, is_valid: Callable[[str], bool], separators: str
+) -> str | None:
+    """Return the longest prefix of ``candidate`` that ``is_valid``, cutting only at separators.
+
+    Patterns for grouped numbers ("DE89 3704 ...", "4111 1111 ...") have optional trailing
+    groups. Regex is greedy, so a match can swallow what follows ("... 0130 00 today" or a card
+    number followed by an expiry year), and the checksum then fails. Dropping trailing groups one
+    at a time recovers the real value instead of missing it. Each step is cheap, and the number
+    of steps is bounded by the number of groups.
+    """
+    text = candidate
+    while True:
+        if is_valid(text):
+            return text
+        cut = max(text.rfind(separator) for separator in separators)
+        if cut <= 0:
+            return None
+        text = text[:cut]
+
+
 @dataclass(frozen=True, slots=True)
 class PatternDetector:
     """A regex finds CANDIDATES; ``accept`` decides which candidates are real.

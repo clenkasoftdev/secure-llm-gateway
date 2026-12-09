@@ -1,4 +1,5 @@
-from guardrails.detectors import EMAIL_DETECTOR, IBAN_DETECTOR, Detector, Match
+from guardrails.detectors import DEFAULT_DETECTORS, EMAIL_DETECTOR, IBAN_DETECTOR, Detector, Match
+from guardrails.detectors.base import longest_valid_prefix
 from guardrails.models import FindingType
 
 
@@ -21,3 +22,20 @@ def test_match_positions_point_at_the_value() -> None:
     (match,) = EMAIL_DETECTOR.find(text)
 
     assert text[match.start : match.end] == match.value == "jane@example.com"
+
+
+def test_longest_valid_prefix_cuts_only_at_separators() -> None:
+    def is_valid(text: str) -> bool:
+        return text == "AB CD"
+
+    assert longest_valid_prefix("AB CD EF", is_valid, separators=" ") == "AB CD"
+    assert longest_valid_prefix("ABCDEF", is_valid, separators=" ") is None
+
+
+def test_default_detectors_run_checksum_validated_types_first() -> None:
+    assert [d.finding_type for d in DEFAULT_DETECTORS] == [
+        FindingType.IBAN,
+        FindingType.CARD_NUMBER,
+        FindingType.EMAIL,
+        FindingType.PHONE,
+    ]
