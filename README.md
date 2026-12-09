@@ -38,12 +38,12 @@ flowchart LR
     gr -.-> otel
 ```
 
+
 Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](docs/adr/)
 
 ## Repository layout
 
 ```
-.
 ├── contracts/            # OpenAPI contracts — the source of truth between services
 ├── docs/
 │   ├── architecture.md   # context, containers, request flow, deployment view
@@ -55,25 +55,46 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 └── infra/                # Terraform (Azure Container Apps) — added in a later step
 ```
 
+
 ## Quick start
 
 > Runs fully offline with the **Mock** provider — no API keys required.
 
-```bash
-docker compose up --build
-curl -s http://localhost:8080/v1/chat \
-  -H "Authorization: Bearer demo-key" \
-  -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"Mail jane@example.com about IBAN DE89370400440532013000"}]}'
+## Quick start
+
+> Runs fully offline with the **Mock** provider. No API keys required.
+> Prerequisites: .NET 10 SDK and [uv](https://docs.astral.sh/uv/), or simply the [dev container](.devcontainer/).
+> A one-command `docker compose` setup follows in a later milestone.
+
 ```
 
-The provider receives `Mail <EMAIL_1> about IBAN <IBAN_1>`; the response includes a `guardrails` section listing finding *types and counts* — never the values.
+# Terminal 1 : guardrails (internal service)
+cd services/guardrails && uv sync && uv run uvicorn guardrails.api:app --port 8000
+
+# Terminal 2 : gateway (public API)
+cd services/gateway && dotnet run --project src/Gateway.Api      # http://localhost:8080
+
+# Terminal 3 : a request with an e-mail address, an IBAN and a card number
+curl -s http://localhost:8080/v1/chat -H "Content-Type: application/json" -d '{
+  "messages": [{"role": "user",
+    "content": "Mail jane@example.com about IBAN DE89 3704 0044 0532 0130 00 and card 4111 1111 1111 1111"}]
+}'
+```
+
+The Mock provider echoes what it received, so the response shows exactly what an LLM provider would have seen:
+
+​```json
+"content": "Echo: Mail <EMAIL_1> about IBAN <IBAN_1> and card <CARD_NUMBER_1>"
+​```
+
+
+The `guardrails` section of the response lists finding *types and counts* — never the values. Stop terminal 1 and send the request again: the gateway answers `503` and nothing reaches the provider (fail closed).
 
 ## Roadmap
 
 - [x] Architecture, ADRs, service contract
 - [x] Gateway core API + Mock provider + tests
-- [ ] Guardrails service + tests
+- [x] Guardrails service + tests
 - [ ] Authentication, rate limiting, budgets
 - [ ] GitLab CI: parent/child pipelines, SAST, dependency, secret & container scanning
 - [ ] Hardened images, SBOM (CycloneDX), cosign signing
