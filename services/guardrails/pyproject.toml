@@ -12,7 +12,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28",           # required by FastAPI's TestClient
+    "httpx2>=2.18",          # HTTP client used by FastAPI/Starlette TestClient
     "mypy>=1.13",
     "pytest>=8.3",
     "pytest-cov>=6.0",
