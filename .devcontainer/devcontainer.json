@@ -45,9 +45,8 @@
       "extensions": [
         "anthropic.claude-code",
         "ms-dotnettools.csharp",
-        "ms-python.python""anthropic.claude-code",
-        "ms-dotnettools.csharp",
         "ms-python.python",
+        "ms-dotnettools.csdevkit",
         "charliermarsh.ruff",
         "ms-python.mypy-type-checker",
         "redhat.vscode-yaml",
@@ -55,6 +54,8 @@
       ],
       "settings": {
         "terminal.integrated.defaultProfile.linux": "bash",
+        "dotnet.defaultSolution": "services/gateway/Gateway.slnx",
+        "telemetry.telemetryLevel": "off",
         "dotnetAcquisitionExtension.existingDotnetPath": [
           { "extensionId": "ms-dotnettools.csharp", "path": "/usr/share/dotnet/dotnet" }
         ]
