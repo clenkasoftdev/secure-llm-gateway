@@ -10,6 +10,9 @@ using Microsoft.Extensions.Logging;
 using System.Net.Http.Headers;
 using Gateway.Infrastructure.Authentication;
 using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+
 namespace Gateway.ApiTests;
 
 
@@ -44,6 +47,10 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
                 ["Authentication:ApiKeys:Keys:0:ClientId"] = ClientId,
                 ["Authentication:ApiKeys:Keys:0:SecretHash"] =
                     Convert.ToHexStringLower(ApiKeyHasher.Hash(Convert.FromBase64String(Pepper), Secret)),
+
+                // Entra ID enabled, so both schemes are active in every API test.
+                ["Authentication:EntraId:TenantId"] = TestTokens.TenantId,
+                ["Authentication:EntraId:Audience"] = TestTokens.Audience,
             }));
 
         // Capture everything, down to Trace, so the privacy test covers framework logs too.
@@ -59,6 +66,16 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<IGuardrailsClient>();
             services.AddSingleton<IGuardrailsClient>(Guardrails);
+
+            // Trust the test signing key instead of downloading the tenant's metadata. With a static
+            // Configuration set, the handler makes no network call; all other validation (issuer,
+            // audience, lifetime, algorithm, role) runs exactly as configured in production.
+            services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+            {
+                var metadata = new OpenIdConnectConfiguration { Issuer = TestTokens.Issuer };
+                metadata.SigningKeys.Add(TestTokens.SigningKey);
+                options.Configuration = metadata;
+            });
         });
     }
 }
