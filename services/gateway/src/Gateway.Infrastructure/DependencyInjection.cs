@@ -5,6 +5,7 @@ using Gateway.Infrastructure.Providers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Gateway.Infrastructure.Authentication;
 
 namespace Gateway.Infrastructure;
 
@@ -51,6 +52,17 @@ public static class DependencyInjection
             .Bind(configuration.GetSection(LlmOptions.SectionName))
             .ValidateOnStart();
 
+                // API keys: the section holds only key IDs and hashes; the pepper comes from a secret store.
+        // A missing or too-short pepper stops the app at startup rather than weakening every key.
+        services.AddOptions<ApiKeyOptions>()
+            .Bind(configuration.GetSection(ApiKeyOptions.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(o => IsStrongPepper(o.Pepper), "Authentication:ApiKeys:Pepper must be base64 and decode to at least 32 bytes.")
+            .Validate(o => o.Keys.All(k => k.ClientId is not null && k.KeyId is not null && k.SecretHash is not null), "Every API key entry needs KeyId, ClientId and SecretHash.")
+            .Validate(o => o.Keys.Select(k => k.KeyId).Distinct(StringComparer.Ordinal).Count() == o.Keys.Count, "API key IDs must be unique.")
+            .ValidateOnStart();
+        services.AddSingleton<ApiKeyValidator>();
+
         // The provider is chosen once at startup. An unknown value stops the app rather than
         // silently falling back to some default provider.
         var llm = configuration.GetSection(LlmOptions.SectionName).Get<LlmOptions>() ?? new LlmOptions();
@@ -64,6 +76,17 @@ public static class DependencyInjection
         }
 
         return services;
+    }
+
+    private static bool IsStrongPepper(string? pepper)
+    {
+        if (pepper is null)
+        {
+            return false;
+        }
+
+        var buffer = new byte[pepper.Length];
+        return Convert.TryFromBase64String(pepper, buffer, out var length) && length >= 32;
     }
 
     // Uri trap: new Uri(new Uri("http://host/api"), "v1/inspect") gives http://host/v1/inspect,

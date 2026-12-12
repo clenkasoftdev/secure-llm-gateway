@@ -4,6 +4,9 @@ using Gateway.Api.Chat;
 using Gateway.Core.Chat;
 using Gateway.Infrastructure;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Gateway.Api.Authentication;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -32,18 +35,32 @@ builder.Services.AddProblemDetails();
 builder.Services.AddHealthChecks();
 builder.Services.AddGatewayInfrastructure(builder.Configuration);
 builder.Services.AddScoped<ChatService>();
+builder.Services
+    .AddAuthentication(ApiKeyDefaults.Scheme)
+    .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(ApiKeyDefaults.Scheme, configureOptions: null);
+
+// Secure by default: the FALLBACK policy applies to every endpoint that does not say otherwise.
+// A new endpoint added later is protected automatically; only the health probes opt out.
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .RequireClaim(GatewayClaims.ClientId)
+        .Build());
 
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+app.UseAuthentication();
+app.UseAuthorization();
 
 // Liveness: the process responds. Readiness: registered checks pass.
 // Readiness deliberately does NOT depend on guardrails. If it did, a guardrails outage would pull
 // every gateway replica out of the load balancer, and clients would get connection errors instead
 // of a clear 503 problem response. The outage is handled per request: fail closed, 503.
-app.MapHealthChecks("/healthz", new HealthCheckOptions { Predicate = _ => false });
-app.MapHealthChecks("/readyz");
+// Probes are called by the platform (load balancer, orchestrator) without credentials.
+app.MapHealthChecks("/healthz", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
+app.MapHealthChecks("/readyz").AllowAnonymous();
 
 app.MapChatEndpoints();
 
