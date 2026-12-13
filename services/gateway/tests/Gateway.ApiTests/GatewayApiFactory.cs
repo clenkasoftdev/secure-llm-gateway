@@ -1,7 +1,10 @@
 using System.Collections.Concurrent;
+using System.Net.Http.Headers;
 using System.Text.RegularExpressions;
+using Gateway.Core.Audit;
 using Gateway.Core.Guardrails;
 using Gateway.Infrastructure.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -10,8 +13,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
-using System.Net.Http.Headers;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 
 namespace Gateway.ApiTests;
 
@@ -32,6 +33,8 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
     internal FakeGuardrails Guardrails { get; } = new();
 
     internal CapturingLoggerProvider Logs { get; } = new();
+
+    internal RecordingAuditSink Audit { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -69,6 +72,10 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
             services.RemoveAll<IGuardrailsClient>();
             services.AddSingleton<IGuardrailsClient>(Guardrails);
 
+            // Record audit events as objects, so tests can assert on each field.
+            services.RemoveAll<IAuditSink>();
+            services.AddSingleton<IAuditSink>(Audit);
+
             // Trust the test signing key instead of downloading the tenant's metadata. With a static
             // Configuration set, the handler makes no network call; all other validation (issuer,
             // audience, lifetime, algorithm, role) runs exactly as configured in production.
@@ -93,6 +100,16 @@ public static class GatewayApiFactoryExtensions
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", GatewayApiFactory.ApiKey);
         return client;
     }
+}
+
+/// <summary>Keeps every audit event in memory for assertions.</summary>
+internal sealed class RecordingAuditSink : IAuditSink
+{
+    private readonly ConcurrentQueue<AuditEvent> _events = new();
+
+    public IReadOnlyCollection<AuditEvent> Events => _events;
+
+    public void Write(AuditEvent auditEvent) => _events.Enqueue(auditEvent);
 }
 
 internal enum GuardrailsMode

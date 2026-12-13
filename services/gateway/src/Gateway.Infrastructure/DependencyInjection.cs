@@ -1,14 +1,16 @@
+using Gateway.Core.Audit;
+using Gateway.Core.Budgets;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
+using Gateway.Infrastructure.Audit;
+using Gateway.Infrastructure.Authentication;
+using Gateway.Infrastructure.Budgets;
 using Gateway.Infrastructure.Guardrails;
 using Gateway.Infrastructure.Providers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
-using Gateway.Infrastructure.Authentication;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Gateway.Core.Budgets;
-using Gateway.Infrastructure.Budgets;
+using Microsoft.Extensions.Options;
 
 namespace Gateway.Infrastructure;
 
@@ -70,6 +72,8 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<ITokenBudget, InMemoryTokenBudget>();
+
+        services.AddSingleton<IAuditSink, LoggingAuditSink>();
 
         services.AddOptions<LlmOptions>()
             .Bind(configuration.GetSection(LlmOptions.SectionName))
