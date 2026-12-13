@@ -58,7 +58,7 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 
 ## Quick start
 
-> Runs fully offline with the **Mock** provider — no API keys required.
+> Runs fully offline with the **Mock** provider — no LLM provider account or provider keys required.
 
 ## Quick start
 
@@ -68,14 +68,17 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 
 ```
 
-# Terminal 1 : guardrails (internal service)
+# Terminal 1 — guardrails (internal service)
 cd services/guardrails && uv sync && uv run uvicorn guardrails.api:app --port 8000
 
-# Terminal 2 : gateway (public API)
+# Terminal 2 — create a local API key (stored in .NET user secrets, outside the repo; $KEY in this shell)
+cd services/gateway && eval "$(tools/dev-key.sh)"
+
+# Terminal 3 — gateway (public API), started after the key exists
 cd services/gateway && dotnet run --project src/Gateway.Api      # http://localhost:8080
 
-# Terminal 3 : a request with an e-mail address, an IBAN and a card number
-curl -s http://localhost:8080/v1/chat -H "Content-Type: application/json" -d '{
+# Terminal 2 — a request with an e-mail address, an IBAN and a card number
+curl -s http://localhost:8080/v1/chat -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{
   "messages": [{"role": "user",
     "content": "Mail jane@example.com about IBAN DE89 3704 0044 0532 0130 00 and card 4111 1111 1111 1111"}]
 }'
@@ -95,7 +98,7 @@ The `guardrails` section of the response lists finding *types and counts* — ne
 - [x] Architecture, ADRs, service contract
 - [x] Gateway core API + Mock provider + tests
 - [x] Guardrails service + tests
-- [ ] Authentication, rate limiting, budgets
+- [x] Authentication, rate limiting, budgets
 - [ ] GitLab CI: parent/child pipelines, SAST, dependency, secret & container scanning
 - [ ] Hardened images, SBOM (CycloneDX), cosign signing
 - [ ] Terraform for Azure Container Apps, keyless deploy via GitLab OIDC
