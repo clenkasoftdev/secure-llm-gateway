@@ -25,4 +25,7 @@ public abstract record ChatOutcome
 
     /// <summary>The LLM provider call failed. Only the error type is kept, never content.</summary>
     public sealed record ProviderFailed(string Provider, string ErrorType) : ChatOutcome;
+
+    /// <summary>The client's token budget for the current period is used up. Nothing was inspected or sent.</summary>
+    public sealed record BudgetExceeded(DateTimeOffset ResetsAt) : ChatOutcome;
 }

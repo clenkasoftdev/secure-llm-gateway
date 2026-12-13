@@ -76,12 +76,12 @@ sequenceDiagram
 
 | Concern | Approach |
 |---|---|
-| **Authentication** | API keys for local/demo (stored as HMAC-SHA256 with a server-side pepper); Entra ID JWT bearer in Azure. Both resolve to a `ClientId`. |
-| **Rate limiting** | ASP.NET Core `RateLimiter`, token bucket partitioned by `ClientId`. *Known limitation:* in-memory, so limits are per replica. A Redis-backed limiter is the documented next step. |
-| **Budgets** | Pre-call reservation based on estimated tokens, post-call commit of actual usage reported by the provider. Store behind `IBudgetStore`; in-memory implementation by default. |
+| **Authentication** | One `Authorization: Bearer` header, routed by a policy scheme: `slg_…` API keys (HMAC-SHA256 with a server-side pepper, [ADR-0011](adr/0011-api-key-authentication.md)) or Entra ID app tokens (RS256, app role `Gateway.Invoke`). Both resolve to a `client_id` claim. Fallback policy: every endpoint requires a client unless marked anonymous. |
+| **Rate limiting** | ASP.NET Core `RateLimiter`, token bucket per `client_id`; unauthenticated requests share a stricter bucket per IP (throttles key guessing). 429 with `Retry-After`. *Known limitation:* in-memory, so limits are per replica; a distributed limiter is the next step. |
+| **Budgets** | Daily token budget per client behind `ITokenBudget`: reserve the worst case before the call, commit actual usage after, release when nothing reached the provider. Blocked output is still charged. In-memory per replica by default. |
 | **Resilience** | Guardrails call: short timeout (2 s), one retry on transient errors, circuit breaker; **fails closed** ([ADR-0005](adr/0005-guardrails-fail-closed.md)). Provider call: timeout + retry with jitter via `Microsoft.Extensions.Http.Resilience`. |
 | **Observability** | OpenTelemetry in both services; W3C `traceparent` propagated gateway → guardrails, so one trace covers the whole request. Metrics: requests, blocks by reason, findings by type, tokens and cost by client. |
-| **Audit** | Structured event per request: client, provider, model, token counts, cost, decision, finding types/counts, latency, trace id. No content ([ADR-0004](adr/0004-no-prompt-persistence.md)). |
+| **Audit** | `AuditEvent` per request via `IAuditSink`, written as structured log in category `Gateway.Audit`: outcome, client, model, token counts, finding types/counts, block reasons, duration, trace id. No content by construction ([ADR-0004](adr/0004-no-prompt-persistence.md)). Cost per request is a follow-up once real providers and prices exist. |
 | **Configuration** | 12-factor: environment variables; secrets from Key Vault via managed identity in Azure. No secrets in the repository or CI variables for deployment ([ADR-0008](adr/0008-keyless-deploy-gitlab-oidc.md)). |
 
 ## 6. Deployment view (Azure)

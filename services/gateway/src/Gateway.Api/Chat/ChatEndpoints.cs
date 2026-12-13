@@ -1,3 +1,9 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Claims;
+using Gateway.Api.Authentication;
+using Gateway.Api.RateLimiting;
+using Gateway.Core.Audit;
 using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -11,12 +17,14 @@ internal static partial class ChatEndpoints
     public const string BlockedProblemType = "urn:secure-llm-gateway:problem:blocked";
     public const string GuardrailsUnavailableProblemType = "urn:secure-llm-gateway:problem:guardrails-unavailable";
     public const string ProviderFailedProblemType = "urn:secure-llm-gateway:problem:provider-failed";
+    public const string BudgetExceededProblemType = "urn:secure-llm-gateway:problem:budget-exceeded";
 
     public static IEndpointRouteBuilder MapChatEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost("/v1/chat", HandleAsync)
             .WithName("CreateChatCompletion")
-            .Accepts<ChatRequestDto>("application/json");
+            .Accepts<ChatRequestDto>("application/json")
+            .RequireRateLimiting(RateLimitingSetup.ChatPolicy);
 
         return app;
     }
@@ -25,22 +33,41 @@ internal static partial class ChatEndpoints
     // rejects returning anything else, and OpenAPI tooling can read the possible responses from it.
     private static async Task<Results<Ok<ChatResponseDto>, ValidationProblem, ProblemHttpResult>> HandleAsync(
         ChatRequestDto body,
+        ClaimsPrincipal user,
+        HttpContext httpContext,
         ChatService chat,
+        IAuditSink audit,
+        TimeProvider time,
         ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
+        // The fallback authorization policy guarantees this claim; a missing one is a wiring bug.
+        var clientId = user.GetClientId()
+            ?? throw new InvalidOperationException("Authenticated request without a client_id claim.");
+
+        var started = time.GetTimestamp();
+
+        // The trace ID links this audit entry to the request's logs (and later to its distributed trace).
+        var traceId = Activity.Current?.TraceId.ToString() ?? httpContext.TraceIdentifier;
+
         if (!ChatRequestValidator.TryValidate(body, out var request, out var errors))
         {
+            audit.Write(AuditEvent.ForInvalidRequest(clientId, time.GetUtcNow(), time.GetElapsedTime(started), traceId));
             return TypedResults.ValidationProblem(errors);
         }
 
-        var outcome = await chat.CompleteAsync(request!, cancellationToken).ConfigureAwait(false);
+        var outcome = await chat.CompleteAsync(clientId, request!, cancellationToken).ConfigureAwait(false);
+
+        // Every outcome is audited, refusals included: "who was turned away, and why" matters as much
+        // as "who used what". The event carries metadata only (see AuditEvent).
+        audit.Write(AuditEvent.FromOutcome(clientId, outcome, time.GetUtcNow(), time.GetElapsedTime(started), traceId));
         var logger = loggerFactory.CreateLogger(typeof(ChatEndpoints));
 
         // Each outcome maps to exactly one status code, chosen so a client can tell what to do:
         //   422 – the content itself was refused: retrying the same request will fail again.
         //   503 – our safety dependency is down: retry later (fail closed, ADR-0005).
         //   502 – the upstream provider failed: retry later, or try another model.
+        //   429 – the client's token budget is used up: retry after the period resets (Retry-After).
         switch (outcome)
         {
             case ChatOutcome.Succeeded succeeded:
@@ -69,6 +96,18 @@ internal static partial class ChatEndpoints
                     statusCode: StatusCodes.Status503ServiceUnavailable,
                     type: GuardrailsUnavailableProblemType,
                     title: "Guardrails unavailable; request rejected (fail closed)");
+
+            case ChatOutcome.BudgetExceeded exceeded:
+                // Distinct from the rate-limit 429 by its problem type: waiting a few seconds will not
+                // help, the client has to wait for the next budget period.
+                var secondsUntilReset = Math.Max(1, (long)Math.Ceiling((exceeded.ResetsAt - time.GetUtcNow()).TotalSeconds));
+                httpContext.Response.Headers.RetryAfter = secondsUntilReset.ToString(CultureInfo.InvariantCulture);
+                LogBudgetExceeded(logger, clientId);
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status429TooManyRequests,
+                    type: BudgetExceededProblemType,
+                    title: "Token budget used up for the current period",
+                    extensions: new Dictionary<string, object?> { ["resets_at"] = exceeded.ResetsAt });
 
             case ChatOutcome.ProviderFailed failed:
                 LogProviderFailed(logger, failed.Provider, failed.ErrorType);
@@ -106,6 +145,10 @@ internal static partial class ChatEndpoints
     [LoggerMessage(EventId = 1002, Level = LogLevel.Warning,
         Message = "Chat request rejected, guardrails unavailable on {Direction}: {Reason}")]
     private static partial void LogGuardrailsUnavailable(ILogger logger, InspectionDirection direction, string reason);
+
+    [LoggerMessage(EventId = 1004, Level = LogLevel.Warning,
+        Message = "Token budget used up for {ClientId}")]
+    private static partial void LogBudgetExceeded(ILogger logger, string clientId);
 
     [LoggerMessage(EventId = 1003, Level = LogLevel.Error,
         Message = "LLM provider {Provider} failed with {ErrorType}")]

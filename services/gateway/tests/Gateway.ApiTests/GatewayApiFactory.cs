@@ -1,12 +1,18 @@
 using System.Collections.Concurrent;
+using System.Net.Http.Headers;
 using System.Text.RegularExpressions;
+using Gateway.Core.Audit;
 using Gateway.Core.Guardrails;
+using Gateway.Infrastructure.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace Gateway.ApiTests;
 
@@ -16,31 +22,94 @@ namespace Gateway.ApiTests;
 /// </summary>
 public sealed class GatewayApiFactory : WebApplicationFactory<Program>
 {
+    // Test-only credentials. The pepper and key exist only in this file; production keys are
+    // generated with tools/new-api-key.cs and their pepper lives in a secret store.
+    public const string ClientId = "test-client";
+    public const string KeyId = "0123456789abcdef";
+    public const string Secret = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
+    public const string ApiKey = $"slg_{KeyId}.{Secret}";
+    private const string Pepper = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
     internal FakeGuardrails Guardrails { get; } = new();
 
     internal CapturingLoggerProvider Logs { get; } = new();
 
+    internal RecordingAuditSink Audit { get; } = new();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        // Not "Development": tests must see the same error handling production clients see
-        // (no developer exception page, bad-request handling as in production).
         builder.UseEnvironment("Testing");
 
-        // Capture everything, down to Trace, so the privacy test covers framework logs too.
+        // One valid key, configured exactly as in production: key ID, client ID, HMAC hash.
+        builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+            new Dictionary<string, string?>
+            {
+                ["Authentication:ApiKeys:Pepper"] = Pepper,
+                ["Authentication:ApiKeys:Keys:0:KeyId"] = KeyId,
+                ["Authentication:ApiKeys:Keys:0:ClientId"] = ClientId,
+                ["Authentication:ApiKeys:Keys:0:SecretHash"] =
+                    Convert.ToHexStringLower(ApiKeyHasher.Hash(Convert.FromBase64String(Pepper), Secret)),
+
+                // Entra ID enabled, so both schemes are active in every API test.
+                ["Authentication:EntraId:TenantId"] = TestTokens.TenantId,
+                ["Authentication:EntraId:Audience"] = TestTokens.Audience,
+
+                // Effectively unlimited, so test classes that send many requests are not throttled.
+                // RateLimitingTests sets its own low limits.
+                ["RateLimiting:Clients:TokenLimit"] = "10000",
+                ["RateLimiting:Anonymous:TokenLimit"] = "10000",
+
+                // Large enough that no other test class ever hits it; BudgetTests sets its own limits.
+                ["Budgets:DailyTokenLimit"] = "100000000",
+            }));
         builder.ConfigureLogging(logging =>
         {
             logging.SetMinimumLevel(LogLevel.Trace);
             logging.AddProvider(Logs);
         });
-
-        // Swap only the guardrails client. Everything else (validation, JSON options,
-        // problem details, Mock provider, options validation) is the production wiring.
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IGuardrailsClient>();
             services.AddSingleton<IGuardrailsClient>(Guardrails);
+
+            // Record audit events as objects, so tests can assert on each field.
+            services.RemoveAll<IAuditSink>();
+            services.AddSingleton<IAuditSink>(Audit);
+
+            // Trust the test signing key instead of downloading the tenant's metadata. With a static
+            // Configuration set, the handler makes no network call; all other validation (issuer,
+            // audience, lifetime, algorithm, role) runs exactly as configured in production.
+            services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+            {
+                var metadata = new OpenIdConnectConfiguration { Issuer = TestTokens.Issuer };
+                metadata.SigningKeys.Add(TestTokens.SigningKey);
+                options.Configuration = metadata;
+            });
         });
     }
+}
+
+/// <summary>Client creation helpers.</summary>
+public static class GatewayApiFactoryExtensions
+{
+    /// <summary>A client that sends the valid test API key on every request.</summary>
+    public static HttpClient CreateAuthenticatedClient(this WebApplicationFactory<Program> factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", GatewayApiFactory.ApiKey);
+        return client;
+    }
+}
+
+/// <summary>Keeps every audit event in memory for assertions.</summary>
+internal sealed class RecordingAuditSink : IAuditSink
+{
+    private readonly ConcurrentQueue<AuditEvent> _events = new();
+
+    public IReadOnlyCollection<AuditEvent> Events => _events;
+
+    public void Write(AuditEvent auditEvent) => _events.Enqueue(auditEvent);
 }
 
 internal enum GuardrailsMode
@@ -50,15 +119,9 @@ internal enum GuardrailsMode
     Unavailable,
 }
 
-/// <summary>
-/// Minimal stand-in for the guardrails service. Implements the contract's key semantics:
-/// e-mail addresses are redacted, and the same address gets the same placeholder across
-/// all segments of one call. Findings report type and count only.
-/// </summary>
+/// <summary>Minimal stand-in for the guardrails service: redacts e-mail addresses with consistent numbering.</summary>
 internal sealed partial class FakeGuardrails : IGuardrailsClient
 {
-    // Mutable, and shared by all tests of a class via IClassFixture. Safe because xUnit runs
-    // the tests WITHIN a class sequentially; each test sets the mode it needs first.
     public GuardrailsMode Mode { get; set; } = GuardrailsMode.RedactEmails;
 
     public Task<InspectionResult> InspectAsync(
@@ -78,7 +141,6 @@ internal sealed partial class FakeGuardrails : IGuardrailsClient
 
     private static InspectionResult.Allowed RedactEmails(IReadOnlyList<string> segments)
     {
-        // One placeholder map for the whole call, so numbering is consistent across segments.
         var placeholders = new Dictionary<string, string>(StringComparer.Ordinal);
         var count = 0;
         var redacted = segments
@@ -99,19 +161,13 @@ internal sealed partial class FakeGuardrails : IGuardrailsClient
         return new InspectionResult.Allowed(redacted, findings);
     }
 
-    // Source-generated regex: compiled at build time, no runtime regex construction.
     [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
     private static partial Regex EmailPattern();
 }
 
-/// <summary>
-/// Collects every log entry: the formatted message, every structured value, and the exception.
-/// Structured values matter: a value can be logged as a property without appearing in the
-/// formatted text, and it would still end up in a log backend.
-/// </summary>
+/// <summary>Collects every log line (message, structured values and exception) for privacy assertions.</summary>
 internal sealed class CapturingLoggerProvider : ILoggerProvider
 {
-    // Concurrent: the app logs from request threads while the test reads.
     private readonly ConcurrentQueue<string> _entries = new();
 
     public IReadOnlyCollection<string> Entries => _entries;

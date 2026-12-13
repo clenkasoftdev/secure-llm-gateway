@@ -4,6 +4,8 @@ using Gateway.Api.Chat;
 using Gateway.Core.Chat;
 using Gateway.Infrastructure;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Gateway.Api.Authentication;
+using Gateway.Api.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -33,17 +35,26 @@ builder.Services.AddHealthChecks();
 builder.Services.AddGatewayInfrastructure(builder.Configuration);
 builder.Services.AddScoped<ChatService>();
 
+builder.Services.AddGatewayAuthentication(builder.Configuration);
+builder.Services.AddGatewayRateLimiting(builder.Configuration);
+
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+// Order matters: authenticate first (so the limiter knows the client), then rate-limit, then authorize.
+// Limiting BEFORE authorization means requests with wrong credentials are throttled as well.
+app.UseAuthentication();
+app.UseRateLimiter();
+app.UseAuthorization();
 
 // Liveness: the process responds. Readiness: registered checks pass.
 // Readiness deliberately does NOT depend on guardrails. If it did, a guardrails outage would pull
 // every gateway replica out of the load balancer, and clients would get connection errors instead
 // of a clear 503 problem response. The outage is handled per request: fail closed, 503.
-app.MapHealthChecks("/healthz", new HealthCheckOptions { Predicate = _ => false });
-app.MapHealthChecks("/readyz");
+// Probes are called by the platform (load balancer, orchestrator) without credentials.
+app.MapHealthChecks("/healthz", new HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
+app.MapHealthChecks("/readyz").AllowAnonymous();
 
 app.MapChatEndpoints();
 

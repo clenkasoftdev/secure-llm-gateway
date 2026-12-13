@@ -1,9 +1,15 @@
+using Gateway.Core.Audit;
+using Gateway.Core.Budgets;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
+using Gateway.Infrastructure.Audit;
+using Gateway.Infrastructure.Authentication;
+using Gateway.Infrastructure.Budgets;
 using Gateway.Infrastructure.Guardrails;
 using Gateway.Infrastructure.Providers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Gateway.Infrastructure;
@@ -47,6 +53,28 @@ public static class DependencyInjection
             })
             .AddGuardrailsResilience();
 
+        // API keys: the section holds only key IDs and hashes; the pepper comes from a secret store.
+        // A missing or too-short pepper stops the app at startup rather than weakening every key.
+        services.AddOptions<ApiKeyOptions>()
+            .Bind(configuration.GetSection(ApiKeyOptions.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(o => IsStrongPepper(o.Pepper), "Authentication:ApiKeys:Pepper must be base64 and decode to at least 32 bytes.")
+            .Validate(o => o.Keys.All(k => k.ClientId is not null && k.KeyId is not null && k.SecretHash is not null), "Every API key entry needs KeyId, ClientId and SecretHash.")
+            .Validate(o => o.Keys.Select(k => k.KeyId).Distinct(StringComparer.Ordinal).Count() == o.Keys.Count, "API key IDs must be unique.")
+            .ValidateOnStart();
+        services.AddSingleton<ApiKeyValidator>();
+
+        // Token budgets. TryAdd: tests can register their own TimeProvider before this runs.
+        services.AddOptions<BudgetOptions>()
+            .Bind(configuration.GetSection(BudgetOptions.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(o => o.Clients.Values.All(limit => limit > 0), "Budgets:Clients limits must be positive.")
+            .ValidateOnStart();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<ITokenBudget, InMemoryTokenBudget>();
+
+        services.AddSingleton<IAuditSink, LoggingAuditSink>();
+
         services.AddOptions<LlmOptions>()
             .Bind(configuration.GetSection(LlmOptions.SectionName))
             .ValidateOnStart();
@@ -64,6 +92,17 @@ public static class DependencyInjection
         }
 
         return services;
+    }
+
+    private static bool IsStrongPepper(string? pepper)
+    {
+        if (pepper is null)
+        {
+            return false;
+        }
+
+        var buffer = new byte[pepper.Length];
+        return Convert.TryFromBase64String(pepper, buffer, out var length) && length >= 32;
     }
 
     // Uri trap: new Uri(new Uri("http://host/api"), "v1/inspect") gives http://host/v1/inspect,

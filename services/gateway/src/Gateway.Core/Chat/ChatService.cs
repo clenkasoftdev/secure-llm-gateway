@@ -1,18 +1,33 @@
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
+using Gateway.Core.Budgets;
 
 namespace Gateway.Core.Chat;
 
 /// <summary>
-/// Orchestrates one chat request: inspect input, call the provider, inspect output.
+/// Orchestrates one chat request: reserve budget, inspect input, call the provider, inspect output.
 /// Nothing reaches the provider unless input inspection explicitly allowed it, and
 /// nothing reaches the caller unless output inspection allowed it (ADR-0005).
 /// </summary>
-public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provider)
+public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provider, ITokenBudget budget)
 {
-    public async Task<ChatOutcome> CompleteAsync(ChatRequest request, CancellationToken cancellationToken)
+    public async Task<ChatOutcome> CompleteAsync(string clientId, ChatRequest request, CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(request);
+
+        // Reserve the WORST case: all input tokens plus the full output allowance. Because the
+        // reservation counts immediately, parallel requests cannot together exceed the budget.
+        // Checked first, so a client without budget does not consume guardrails capacity either.
+        var estimate = request.Messages.Sum(m => TokenEstimator.Estimate(m.Content)) + request.MaxOutputTokens;
+        using var reservation = budget.TryReserve(clientId, estimate);
+        if (reservation is null)
+        {
+            return new ChatOutcome.BudgetExceeded(budget.CurrentPeriodEndsAt);
+        }
+
+        // From here on, every return that does not Commit releases the reservation through "using":
+        // blocked input, guardrails unavailable and provider failures cost the client nothing.
 
         // All messages go to guardrails in ONE call, so placeholder numbering is consistent
         // across the conversation: the same address is <EMAIL_1> in every message.
@@ -61,6 +76,10 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
         {
             return new ChatOutcome.ProviderFailed(provider.Name, ex.GetType().Name);
         }
+
+        // The provider has done the work: charge its ACTUAL usage now, before output inspection. If the
+        // output is then blocked, those tokens were still generated and paid for.
+        reservation.Commit(completion.Usage.InputTokens + completion.Usage.OutputTokens);
 
         // Output is inspected too: a model can echo or invent sensitive data, and the caller must
         // get guardrails' version of the output, never the provider's raw output.

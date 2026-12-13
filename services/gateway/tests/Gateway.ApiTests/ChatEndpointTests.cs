@@ -11,7 +11,7 @@ public sealed class ChatEndpointTests(GatewayApiFactory factory) : IClassFixture
 
     private async Task<(HttpStatusCode Status, string Body)> PostChatAsync(string json)
     {
-        using var client = factory.CreateClient();
+        using var client = factory.CreateAuthenticatedClient();
         using var content = new StringContent(json, Encoding.UTF8, "application/json");
         using var response = await client.PostAsync(new Uri("/v1/chat", UriKind.Relative), content, TestContext.Current.CancellationToken);
         return (response.StatusCode, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
@@ -114,6 +114,7 @@ public sealed class ChatEndpointTests(GatewayApiFactory factory) : IClassFixture
     [InlineData("/readyz")]
     public async Task Health_endpoints_return_200(string path)
     {
+        // Deliberately unauthenticated: probes come from the platform, without credentials.
         using var client = factory.CreateClient();
 
         using var response = await client.GetAsync(new Uri(path, UriKind.Relative), TestContext.Current.CancellationToken);
