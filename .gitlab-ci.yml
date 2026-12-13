@@ -1,0 +1,57 @@
+# Parent pipeline (ADR-0007).
+#
+# This file only decides WHICH service pipelines run; each service owns its jobs in
+# services/<name>/.gitlab-ci.yml. That keeps this file small and lets a change to one
+# service build and test only that service.
+
+# ---------------------------------------------------------------------------
+# When does a pipeline exist at all?
+# ---------------------------------------------------------------------------
+# Exactly one pipeline per event, never a branch pipeline and an MR pipeline for the same push:
+#   - merge request                        → MR pipeline (this is what gates merging)
+#   - push to a branch that has an open MR → nothing extra (the MR pipeline covers it)
+#   - main, tags, schedules                → full pipeline
+# A push to a branch WITHOUT an MR creates no pipeline: open the draft MR first.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+    # Weekly scheduled run on main: new CVEs are published without any code change,
+    # so the dependency audit must also run when nobody pushes.
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  # A new push to an MR cancels the still-running pipeline for the old commit
+  # (only jobs marked interruptible — all of ours are).
+  auto_cancel:
+    on_new_commit: interruptible
+
+stages:
+  - services
+
+# ---------------------------------------------------------------------------
+# Service pipelines
+# ---------------------------------------------------------------------------
+# Rules, the same pattern for every service:
+#   1. MR pipeline: run only if this service, the shared contract or this file changed.
+#      In MR pipelines GitLab compares `changes` with the MR's target branch, so this also
+#      works for the first push of a new branch.
+#   2. Anything else (main, tags, schedules): always run. What we release must have passed
+#      in full, not just the parts the last commit touched.
+
+guardrails:
+  stage: services
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths:
+          - services/guardrails/**/*
+          - contracts/**/*          # contract tests on both sides (ADR-0003)
+          - .gitlab-ci.yml
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+  trigger:
+    include: services/guardrails/.gitlab-ci.yml
+    # depend: this job takes the child's result. Without it the parent turns green as soon
+    # as the child is *created*, and a failing test would not block the merge.
+    strategy: depend
