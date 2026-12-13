@@ -5,8 +5,7 @@ using Gateway.Core.Chat;
 using Gateway.Infrastructure;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Gateway.Api.Authentication;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authorization;
+using Gateway.Api.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -35,13 +34,18 @@ builder.Services.AddProblemDetails();
 builder.Services.AddHealthChecks();
 builder.Services.AddGatewayInfrastructure(builder.Configuration);
 builder.Services.AddScoped<ChatService>();
+
 builder.Services.AddGatewayAuthentication(builder.Configuration);
+builder.Services.AddGatewayRateLimiting(builder.Configuration);
 
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+// Order matters: authenticate first (so the limiter knows the client), then rate-limit, then authorize.
+// Limiting BEFORE authorization means requests with wrong credentials are throttled as well.
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 
 // Liveness: the process responds. Readiness: registered checks pass.

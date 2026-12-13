@@ -15,30 +15,29 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace Gateway.ApiTests;
 
-
 /// <summary>
 /// Hosts the real gateway in memory with the real Mock provider. Only the guardrails
 /// service is replaced, by <see cref="FakeGuardrails"/>, and all logs are captured.
 /// </summary>
 public sealed class GatewayApiFactory : WebApplicationFactory<Program>
 {
-      // Test-only credentials. The pepper and key exist only in this file; production keys are
+    // Test-only credentials. The pepper and key exist only in this file; production keys are
     // generated with tools/new-api-key.cs and their pepper lives in a secret store.
     public const string ClientId = "test-client";
     public const string KeyId = "0123456789abcdef";
     public const string Secret = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
     public const string ApiKey = $"slg_{KeyId}.{Secret}";
     private const string Pepper = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
     internal FakeGuardrails Guardrails { get; } = new();
 
     internal CapturingLoggerProvider Logs { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        // Not "Development": tests must see the same error handling production clients see
-        // (no developer exception page, bad-request handling as in production).
         builder.UseEnvironment("Testing");
-                // One valid key, configured exactly as in production: key ID, client ID, HMAC hash.
+
+        // One valid key, configured exactly as in production: key ID, client ID, HMAC hash.
         builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
             new Dictionary<string, string?>
             {
@@ -51,17 +50,17 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
                 // Entra ID enabled, so both schemes are active in every API test.
                 ["Authentication:EntraId:TenantId"] = TestTokens.TenantId,
                 ["Authentication:EntraId:Audience"] = TestTokens.Audience,
-            }));
 
-        // Capture everything, down to Trace, so the privacy test covers framework logs too.
+                // Effectively unlimited, so test classes that send many requests are not throttled.
+                // RateLimitingTests sets its own low limits.
+                ["RateLimiting:Clients:TokenLimit"] = "10000",
+                ["RateLimiting:Anonymous:TokenLimit"] = "10000",
+            }));
         builder.ConfigureLogging(logging =>
         {
             logging.SetMinimumLevel(LogLevel.Trace);
             logging.AddProvider(Logs);
         });
-
-        // Swap only the guardrails client. Everything else (validation, JSON options,
-        // problem details, Mock provider, options validation) is the production wiring.
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IGuardrailsClient>();
@@ -92,6 +91,7 @@ public static class GatewayApiFactoryExtensions
         return client;
     }
 }
+
 internal enum GuardrailsMode
 {
     RedactEmails,
@@ -99,15 +99,9 @@ internal enum GuardrailsMode
     Unavailable,
 }
 
-/// <summary>
-/// Minimal stand-in for the guardrails service. Implements the contract's key semantics:
-/// e-mail addresses are redacted, and the same address gets the same placeholder across
-/// all segments of one call. Findings report type and count only.
-/// </summary>
+/// <summary>Minimal stand-in for the guardrails service: redacts e-mail addresses with consistent numbering.</summary>
 internal sealed partial class FakeGuardrails : IGuardrailsClient
 {
-    // Mutable, and shared by all tests of a class via IClassFixture. Safe because xUnit runs
-    // the tests WITHIN a class sequentially; each test sets the mode it needs first.
     public GuardrailsMode Mode { get; set; } = GuardrailsMode.RedactEmails;
 
     public Task<InspectionResult> InspectAsync(
@@ -127,7 +121,6 @@ internal sealed partial class FakeGuardrails : IGuardrailsClient
 
     private static InspectionResult.Allowed RedactEmails(IReadOnlyList<string> segments)
     {
-        // One placeholder map for the whole call, so numbering is consistent across segments.
         var placeholders = new Dictionary<string, string>(StringComparer.Ordinal);
         var count = 0;
         var redacted = segments
@@ -148,19 +141,13 @@ internal sealed partial class FakeGuardrails : IGuardrailsClient
         return new InspectionResult.Allowed(redacted, findings);
     }
 
-    // Source-generated regex: compiled at build time, no runtime regex construction.
     [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
     private static partial Regex EmailPattern();
 }
 
-/// <summary>
-/// Collects every log entry: the formatted message, every structured value, and the exception.
-/// Structured values matter: a value can be logged as a property without appearing in the
-/// formatted text, and it would still end up in a log backend.
-/// </summary>
+/// <summary>Collects every log line (message, structured values and exception) for privacy assertions.</summary>
 internal sealed class CapturingLoggerProvider : ILoggerProvider
 {
-    // Concurrent: the app logs from request threads while the test reads.
     private readonly ConcurrentQueue<string> _entries = new();
 
     public IReadOnlyCollection<string> Entries => _entries;

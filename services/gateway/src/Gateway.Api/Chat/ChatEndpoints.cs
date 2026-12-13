@@ -1,6 +1,7 @@
 using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Gateway.Api.RateLimiting;
 
 namespace Gateway.Api.Chat;
 
@@ -16,7 +17,8 @@ internal static partial class ChatEndpoints
     {
         app.MapPost("/v1/chat", HandleAsync)
             .WithName("CreateChatCompletion")
-            .Accepts<ChatRequestDto>("application/json");
+            .Accepts<ChatRequestDto>("application/json")
+            .RequireRateLimiting(RateLimitingSetup.ChatPolicy);
 
         return app;
     }
