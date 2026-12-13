@@ -1,17 +1,17 @@
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Gateway.Core.Guardrails;
+using Gateway.Infrastructure.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using System.Net.Http.Headers;
-using Gateway.Infrastructure.Authentication;
-using Microsoft.Extensions.Configuration;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 
 namespace Gateway.ApiTests;
 
@@ -55,6 +55,9 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
                 // RateLimitingTests sets its own low limits.
                 ["RateLimiting:Clients:TokenLimit"] = "10000",
                 ["RateLimiting:Anonymous:TokenLimit"] = "10000",
+
+                // Large enough that no other test class ever hits it; BudgetTests sets its own limits.
+                ["Budgets:DailyTokenLimit"] = "100000000",
             }));
         builder.ConfigureLogging(logging =>
         {

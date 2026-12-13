@@ -1,6 +1,7 @@
 using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
+using Gateway.Core.Budgets;
 
 namespace Gateway.UnitTests;
 
@@ -53,4 +54,39 @@ internal sealed class RecordingProvider : ILlmProvider
 
         return Task.FromResult(new ProviderCompletion("test-model", "reply to: " + request.Messages[^1].Content, new TokenUsage(10, 5)));
     }
+}
+
+/// <summary>Grants or refuses every reservation and records what happened to each one.</summary>
+internal sealed class FakeTokenBudget : ITokenBudget
+{
+    public bool Allow { get; init; } = true;
+
+    public List<FakeReservation> Reservations { get; } = [];
+
+    public DateTimeOffset CurrentPeriodEndsAt { get; } = new(2026, 12, 14, 0, 0, 0, TimeSpan.Zero);
+
+    public BudgetReservation? TryReserve(string clientId, long tokens)
+    {
+        if (!Allow)
+        {
+            return null;
+        }
+
+        var reservation = new FakeReservation(clientId, tokens);
+        Reservations.Add(reservation);
+        return reservation;
+    }
+}
+
+internal sealed class FakeReservation(string clientId, long tokens) : BudgetReservation(tokens)
+{
+    public string ClientId { get; } = clientId;
+
+    public long? Committed { get; private set; }
+
+    public bool Released { get; private set; }
+
+    protected override void OnCommit(long actualTokens) => Committed = actualTokens;
+
+    protected override void OnRelease() => Released = true;
 }

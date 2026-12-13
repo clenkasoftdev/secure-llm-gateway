@@ -6,6 +6,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Gateway.Infrastructure.Authentication;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Gateway.Core.Budgets;
+using Gateway.Infrastructure.Budgets;
 
 namespace Gateway.Infrastructure;
 
@@ -48,11 +51,7 @@ public static class DependencyInjection
             })
             .AddGuardrailsResilience();
 
-        services.AddOptions<LlmOptions>()
-            .Bind(configuration.GetSection(LlmOptions.SectionName))
-            .ValidateOnStart();
-
-                // API keys: the section holds only key IDs and hashes; the pepper comes from a secret store.
+        // API keys: the section holds only key IDs and hashes; the pepper comes from a secret store.
         // A missing or too-short pepper stops the app at startup rather than weakening every key.
         services.AddOptions<ApiKeyOptions>()
             .Bind(configuration.GetSection(ApiKeyOptions.SectionName))
@@ -62,6 +61,19 @@ public static class DependencyInjection
             .Validate(o => o.Keys.Select(k => k.KeyId).Distinct(StringComparer.Ordinal).Count() == o.Keys.Count, "API key IDs must be unique.")
             .ValidateOnStart();
         services.AddSingleton<ApiKeyValidator>();
+
+        // Token budgets. TryAdd: tests can register their own TimeProvider before this runs.
+        services.AddOptions<BudgetOptions>()
+            .Bind(configuration.GetSection(BudgetOptions.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(o => o.Clients.Values.All(limit => limit > 0), "Budgets:Clients limits must be positive.")
+            .ValidateOnStart();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<ITokenBudget, InMemoryTokenBudget>();
+
+        services.AddOptions<LlmOptions>()
+            .Bind(configuration.GetSection(LlmOptions.SectionName))
+            .ValidateOnStart();
 
         // The provider is chosen once at startup. An unknown value stops the app rather than
         // silently falling back to some default provider.
