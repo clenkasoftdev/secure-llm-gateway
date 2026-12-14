@@ -23,9 +23,9 @@ variables:
   UV_NO_PROGRESS: "1"
 
 default:
-  # uv minor and Python minor pinned; same versions as the dev container.
+  # uv minor and Python minor pinned; same versions as the dev container (Debian trixie base)."
   # Digest pinning and automated updates follow with the supply-chain milestone (v0.6.0).
-  image: ghcr.io/astral-sh/uv:0.11-python3.13-bookworm-slim
+  image: ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim
   interruptible: true
   timeout: 10 minutes
   before_script:
