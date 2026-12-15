@@ -19,13 +19,22 @@ ARG DOTNET_VERSION=10.0
 FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION}-noble AS build
 WORKDIR /src
 
+# No background processes: by default the .NET CLI leaves MSBuild worker nodes and the build
+# server running after restore/publish, to speed up the next build. In an image build there is
+# no next build, and in rootless BuildKit (CI) a surviving process keeps the step's cgroup busy,
+# which fails the step even though the command itself succeeded.
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    MSBUILDDISABLENODEREUSE=1 \
+    DOTNET_CLI_USE_MSBUILD_SERVER=0
+
 # Restore from project files only. This layer is reused until a dependency or a project
 # reference changes, so code-only changes do not download packages again.
 COPY global.json Directory.Build.props Directory.Packages.props ./
 COPY src/Gateway.Core/Gateway.Core.csproj src/Gateway.Core/
 COPY src/Gateway.Infrastructure/Gateway.Infrastructure.csproj src/Gateway.Infrastructure/
 COPY src/Gateway.Api/Gateway.Api.csproj src/Gateway.Api/
-RUN dotnet restore src/Gateway.Api/Gateway.Api.csproj
+RUN dotnet restore src/Gateway.Api/Gateway.Api.csproj --disable-build-servers
 
 COPY src/ src/
 
@@ -36,6 +45,7 @@ RUN dotnet publish src/Gateway.Api/Gateway.Api.csproj \
       --configuration Release \
       --no-restore \
       --output /app \
+      --disable-build-servers \
       -p:UseAppHost=false \
       -p:ContinuousIntegrationBuild=true
 

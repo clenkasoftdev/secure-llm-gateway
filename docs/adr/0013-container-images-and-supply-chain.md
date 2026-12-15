@@ -48,6 +48,7 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - **Guardrails crashed when started from copied source.** It reads its version from the package metadata (single source: `pyproject.toml`), which only an installed package has. Found by running the image layout locally before the first Docker build; fixed by installing the service as a wheel in the image, not by changing the code.
 - **DataProtection warnings in the gateway.** ASP.NET Core registers DataProtection with authentication; the gateway uses only bearer tokens (no cookies, no anti-forgery), so its in-memory keys are correct, but it warned three times on every start. Warnings that are always there train operators to ignore warnings; its log level is raised to `Error`.
 - **`/readyz` stays 200 without guardrails, by design** (since v0.2.0): readiness tied to guardrails would pull every gateway replica out of the load balancer during a guardrails outage; requests fail closed with `503` instead.
+- **Gateway build failed only in CI (rootless BuildKit).** `dotnet restore` succeeded, but the step failed with "unable to remove container's cgroup: device or resource busy": the .NET CLI leaves MSBuild nodes and the build server running, and in rootless BuildKit without a process sandbox nothing stops them. The build stage now disables node reuse and build servers (`MSBUILDDISABLENODEREUSE`, `DOTNET_CLI_USE_MSBUILD_SERVER=0`, `--disable-build-servers`).
 
 ## Alternatives considered
 
