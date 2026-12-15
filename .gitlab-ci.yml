@@ -215,8 +215,10 @@ build-guardrails-image:
   rules: !reference [guardrails, rules]
 
 # The template's own job scans $CS_IMAGE, which we do not set; it only serves as the base for
-# one scan job per image below.
+# one scan job per image below. Its stage must exist even though it never runs: the template
+# defaults to "test", which this pipeline does not have.
 container_scanning:
+  stage: images
   rules:
     - when: never
 
