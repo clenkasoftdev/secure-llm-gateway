@@ -30,6 +30,10 @@ workflow:
 stages:
   - scan
   - services
+  - images
+  - gate
+  - sign
+  - release
 
 # ---------------------------------------------------------------------------
 # Security scanning (GitLab Free tier)
@@ -38,8 +42,9 @@ stages:
 # means every MR has a pipeline, which "Pipelines must succeed" needs (a docs-only MR would
 # otherwise have none and could not be merged).
 include:
-  - template: Jobs/SAST.gitlab-ci.yml               # Semgrep: C# and Python
-  - template: Jobs/Secret-Detection.gitlab-ci.yml   # Gitleaks-based, scans the MR's commits
+  - template: Jobs/SAST.gitlab-ci.yml                 # Semgrep: C# and Python
+  - template: Jobs/Secret-Detection.gitlab-ci.yml     # Gitleaks-based, scans the MR's commits
+  - template: Jobs/Container-Scanning.gitlab-ci.yml   # Trivy: our images; also writes a CycloneDX SBOM
 
 variables:
   # Run the scanners in MR pipelines too; our workflow has no separate branch pipelines.
@@ -48,6 +53,9 @@ variables:
   SAST_FAIL_SEVERITY: "High"
   # Semgrep sends anonymised scan metrics unless told not to; nothing leaves CI that need not.
   SAST_SEMGREP_METRICS: "false"
+  # Container findings at or above this severity fail the gate. Only fixable ones are reported
+  # (CS_IGNORE_UNFIXED below): a CVE without a fix cannot be acted on and would block forever.
+  CONTAINER_FAIL_SEVERITY: "High"
 
 # Extensions of the template jobs (merged into them, not replacing them).
 sast:
@@ -66,7 +74,7 @@ secret_detection:
 # On the Free tier the scanners only report and there is no MR security widget, so a finding
 # would pass unnoticed. The gate turns findings into a failed pipeline.
 security-gate:
-  stage: scan
+  stage: gate
   image: ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim   # same image as the guardrails jobs
   interruptible: true
   timeout: 5 minutes
@@ -83,6 +91,13 @@ security-gate:
       artifacts: true
       optional: true
     - job: secret_detection
+      artifacts: true
+      optional: true
+    # Image scans exist only when the image was built in this pipeline.
+    - job: scan-gateway-image
+      artifacts: true
+      optional: true
+    - job: scan-guardrails-image
       artifacts: true
       optional: true
   script:
@@ -130,3 +145,233 @@ gateway:
   trigger:
     include: services/gateway/.gitlab-ci.yml
     strategy: depend
+
+# ---------------------------------------------------------------------------
+# Container images (ADR-0013)
+# ---------------------------------------------------------------------------
+# In the parent pipeline, not in the service children: keyless signing with GitLab's OIDC token
+# (next step) is not supported in child pipelines.
+#
+# Every image is pushed as <registry>/<service>:<commit SHA>. MR images are pushed too, because
+# the scanner pulls from the registry; the registry cleanup policy removes them again.
+
+.build-image:
+  stage: images
+  # Daemonless and rootless: no Docker daemon, no root inside the build container.
+  # (GitLab.com's hosted runners are privileged anyway; the build itself does not rely on it.)
+  image:
+    name: moby/buildkit:rootless
+    entrypoint: [""]          # the image would otherwise start a BuildKit daemon and hang
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+  interruptible: true
+  timeout: 20 minutes
+  needs: []                   # start at once; tests run in parallel in the service pipelines
+  before_script:
+    # Registry login for buildctl: rootless builds read ~/.docker/config.json themselves.
+    # The job token is valid for this job only and can only push to this project's registry.
+    - mkdir -p ~/.docker
+    - |
+      auth=$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')
+      printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$auth" > ~/.docker/config.json
+  script:
+    - image="$CI_REGISTRY_IMAGE/$SERVICE"
+    # --export-cache/--import-cache: layer cache in the registry, so unchanged layers
+    #   (restore, dependency install) are not rebuilt in every pipeline.
+    # label: links every image to the exact commit it was built from.
+    # --metadata-file: records the pushed image's digest for scanning and signing by digest.
+    - >
+      buildctl-daemonless.sh build
+      --frontend dockerfile.v0
+      --local context=services/$SERVICE
+      --local dockerfile=services/$SERVICE
+      --opt label:org.opencontainers.image.revision=$CI_COMMIT_SHA
+      --opt label:org.opencontainers.image.created=$CI_PIPELINE_CREATED_AT
+      --import-cache type=registry,ref=$image:buildcache
+      --export-cache type=registry,ref=$image:buildcache,mode=max
+      --output type=image,name=$image:$CI_COMMIT_SHA,push=true
+      --metadata-file metadata.json
+    # Block scalar (|): the sed pattern contains ": " and "*", which plain YAML would misread.
+    - |
+      digest=$(sed -n 's/.*"containerimage.digest": *"\([^"]*\)".*/\1/p' metadata.json)
+      test -n "$digest" || { echo "No image digest in metadata.json"; cat metadata.json; exit 1; }
+      echo "Pushed $image@$digest"
+      # Hand the digest to later jobs as IMAGE_DIGEST. Each job that needs it (the scan and sign
+      # job of the same image) needs only this one build job, so one name cannot clash.
+      echo "IMAGE_DIGEST=$digest" > image.env
+  artifacts:
+    reports:
+      dotenv: image.env
+
+# Image rules: the service pipeline's "did it change?" rules, except on tags. A release tag
+# never rebuilds: it promotes the image that was built, tested, scanned and signed on main
+# (see release-images below). What is released is bit for bit what was tested.
+.gateway-image-rules:
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - !reference [gateway, rules]
+
+.guardrails-image-rules:
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - !reference [guardrails, rules]
+
+build-gateway-image:
+  extends: .build-image
+  variables:
+    SERVICE: gateway
+  rules: !reference [.gateway-image-rules, rules]
+
+build-guardrails-image:
+  extends: .build-image
+  variables:
+    SERVICE: guardrails
+  rules: !reference [.guardrails-image-rules, rules]
+
+# The template's own job scans $CS_IMAGE, which we do not set; it only serves as the base for
+# one scan job per image below. Its stage must exist even though it never runs: the template
+# defaults to "test", which this pipeline does not have.
+container_scanning:
+  stage: images
+  rules:
+    - when: never
+
+.scan-image:
+  extends: container_scanning
+  stage: images
+  interruptible: true
+  variables:
+    CS_IMAGE: $CI_REGISTRY_IMAGE/$SERVICE:$CI_COMMIT_SHA
+    CS_IGNORE_UNFIXED: "true"
+    # Also scan the application's own libraries (NuGet in the gateway, Python packages in
+    # guardrails), not only OS packages. Off by default because Ultimate's dependency scanning
+    # covers them; on Free, without it the SBOM would list the base image but not our app.
+    CS_DISABLE_LANGUAGE_VULNERABILITY_SCAN: "false"
+  after_script:
+    # Every scan job writes the same file names; the gate needs one report per image.
+    - cp gl-container-scanning-report.json "gl-container-scanning-$SERVICE.json"
+    - cp gl-sbom-report.cdx.json "sbom-$SERVICE.cdx.json"
+  artifacts:
+    paths:
+      - gl-container-scanning-$SERVICE.json
+      - sbom-$SERVICE.cdx.json        # CycloneDX SBOM of the image, kept with the pipeline
+    expire_in: 90 days
+
+scan-gateway-image:
+  extends: .scan-image
+  variables:
+    SERVICE: gateway
+  needs: [build-gateway-image]
+  rules: !reference [.gateway-image-rules, rules]
+
+scan-guardrails-image:
+  extends: .scan-image
+  variables:
+    SERVICE: guardrails
+  needs: [build-guardrails-image]
+  rules: !reference [.guardrails-image-rules, rules]
+
+# ---------------------------------------------------------------------------
+# Signing (keyless, Sigstore) and release
+# ---------------------------------------------------------------------------
+# Only images built on main are signed: they passed tests, scans and the gate. MR images are test
+# builds and stay unsigned on purpose, so "signed" means "accepted into main".
+#
+# Keyless: GitLab issues this job a short-lived OIDC token (id_tokens below); Sigstore's Fulcio
+# turns it into a certificate that names exactly this project, this CI file and this branch, valid
+# for minutes. There is no signing key to store, leak or rotate. The signature and the certificate
+# are recorded in Sigstore's public transparency log (Rekor): no code or image content, but the
+# project path, branch and commit become publicly visible.
+
+.cosign:
+  # Cosign from Alpine's packages (>= 2.0.1 required). Version and digest pinning: next task.
+  image: alpine:3.22
+  interruptible: false            # never stop halfway through signing or tagging
+  timeout: 10 minutes
+  variables:
+    COSIGN_YES: "true"            # no interactive confirmation for the transparency log upload
+    # Who may have signed our images: this project's CI file on main, as GitLab's OIDC issuer
+    # states it. The double slash before the file path is part of Sigstore's identity format.
+    SIGNER_IDENTITY: ${CI_PROJECT_URL}//.gitlab-ci.yml@refs/heads/${CI_DEFAULT_BRANCH}
+  before_script:
+    - apk add --no-cache cosign
+    - cosign version | grep GitVersion
+    # Password via stdin, not as an argument: arguments are visible in the process list.
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | cosign login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+
+.sign-image:
+  extends: .cosign
+  stage: sign
+  id_tokens:
+    SIGSTORE_ID_TOKEN:            # cosign picks it up from this variable name
+      aud: sigstore
+  script:
+    - test -n "$IMAGE_DIGEST" || { echo "No IMAGE_DIGEST from the build job"; exit 1; }
+    - image="$CI_REGISTRY_IMAGE/$SERVICE@$IMAGE_DIGEST"
+    # By digest, never by tag: a tag can be moved to other content, a digest cannot.
+    - cosign sign "$image"
+    # The SBOM from the scan, attached to the image as a signed attestation: anyone who pulls the
+    # image can verify both who built it and what is in it.
+    - cosign attest --type cyclonedx --predicate "sbom-$SERVICE.cdx.json" "$image"
+    # Verify as a consumer would, against the expected identity, before calling it done.
+    - >
+      cosign verify "$image"
+      --certificate-identity "$SIGNER_IDENTITY"
+      --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
+    - >
+      cosign verify-attestation "$image" --type cyclonedx
+      --certificate-identity "$SIGNER_IDENTITY"
+      --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
+    - echo "Signed and verified $image"
+
+sign-gateway-image:
+  extends: .sign-image
+  variables:
+    SERVICE: gateway
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+  needs:
+    - job: build-gateway-image                # IMAGE_DIGEST (dotenv report)
+    - job: scan-gateway-image                 # SBOM
+    - job: security-gate                      # no blocking findings
+      artifacts: false
+    - job: gateway                            # tests passed (child pipeline)
+      artifacts: false
+
+sign-guardrails-image:
+  extends: .sign-image
+  variables:
+    SERVICE: guardrails
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+  needs:
+    - job: build-guardrails-image
+    - job: scan-guardrails-image
+    - job: security-gate
+      artifacts: false
+    - job: guardrails
+      artifacts: false
+
+# A version tag (v1.2.3) promotes the images of the tagged commit: it adds the version as a tag
+# to the exact images main built and signed. It refuses to do so for an image whose signature
+# does not verify, so an unsigned or foreign image can never become a release.
+release-images:
+  extends: .cosign
+  stage: release
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+  needs: []
+  script:
+    - apk add --no-cache crane
+    - |
+      for service in gateway guardrails; do
+        repo="$CI_REGISTRY_IMAGE/$service"
+        digest=$(crane digest "$repo:$CI_COMMIT_SHA")
+        cosign verify "$repo@$digest" \
+          --certificate-identity "$SIGNER_IDENTITY" \
+          --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
+        crane tag "$repo@$digest" "$CI_COMMIT_TAG"
+        echo "Released $repo:$CI_COMMIT_TAG = $digest"
+      done

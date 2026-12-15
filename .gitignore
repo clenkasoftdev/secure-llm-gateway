@@ -53,3 +53,6 @@ vulnerable.txt
 
 gl-sast-report.json
 gl-secret-detection-report.json
+
+# --- Local secrets (compose) ---
+.secrets/

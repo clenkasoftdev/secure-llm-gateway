@@ -1,0 +1,56 @@
+# Local stack: gateway + guardrails, both from source, hardened as they will run in the cloud.
+#
+#   eval "$(services/gateway/tools/compose-key.sh)"   # once: key in .secrets/gateway, $KEY in your shell
+#   docker compose up --build -d
+#   curl -s localhost:8080/v1/chat -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+#     -d '{"messages":[{"role":"user","content":"hi"}]}'
+#
+# Runs in WSL, not in the dev container: the dev container deliberately has no Docker socket.
+
+name: secure-llm-gateway
+
+# Hardening shared by both services (YAML anchor, merged into each service below).
+x-hardened: &hardened
+  read_only: true                    # root file system read-only; both images need no writes
+  cap_drop: [ALL]                    # no Linux capabilities at all; neither service needs one
+  security_opt:
+    - no-new-privileges:true         # no privilege gain via setuid binaries (there are none anyway)
+  restart: unless-stopped
+
+services:
+  guardrails:
+    <<: *hardened
+    build: services/guardrails
+    image: secure-llm-gateway/guardrails:local
+    environment:
+      LOG_LEVEL: INFO
+    # Only on the internal network: no published port, no route to the internet. Only the
+    # gateway can reach it, and it cannot send data anywhere even if it were compromised.
+    networks: [internal]
+    mem_limit: 256m
+    pids_limit: 64
+
+  gateway:
+    <<: *hardened
+    build: services/gateway
+    image: secure-llm-gateway/gateway:local
+    depends_on:
+      guardrails:
+        condition: service_healthy   # uses the guardrails image's HEALTHCHECK
+    environment:
+      Guardrails__BaseAddress: http://guardrails:8000/
+    # Secrets as files, not environment variables (which `docker inspect` shows). Every file in
+    # the folder is one configuration value; see services/gateway/tools/compose-key.sh.
+    volumes:
+      - ./.secrets/gateway:/run/secrets:ro
+    # internal: to reach guardrails. edge: the only network with a published port.
+    networks: [internal, edge]
+    ports:
+      - "127.0.0.1:8080:8080"        # this machine only, not the LAN
+    mem_limit: 512m
+    pids_limit: 256                  # .NET thread pool grows under load; still bounded
+
+networks:
+  internal:
+    internal: true                   # no gateway to the outside world
+  edge: {}

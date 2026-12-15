@@ -1,0 +1,12 @@
+# Allowlist: only what the image build needs is sent to the builder.
+# Everything else stays out: tests, tools, local build output, user files, and anything a
+# developer might have lying around in the folder. Nothing can end up in an image by accident.
+*
+!global.json
+!Directory.Build.props
+!Directory.Packages.props
+!src/
+
+# Local build output inside src/ would overwrite the clean restore in the image.
+**/bin/
+**/obj/

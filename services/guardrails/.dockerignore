@@ -1,0 +1,11 @@
+# Allowlist: only what the image build needs is sent to the builder.
+# Tests, caches, the local virtual environment and anything else in the folder stay out.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+
+# Caches inside src/ would only add stale files.
+**/__pycache__/
+**/*.py[cod]
