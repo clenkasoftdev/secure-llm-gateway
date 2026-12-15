@@ -5,7 +5,6 @@ A small, production-grade gateway that sits between business applications and LL
 > **Why this exists:** teams adopting LLMs typically call provider APIs directly from each app. That scatters API keys, leaks PII into third-party logs, and makes cost and abuse invisible. This gateway centralises those concerns behind one API, with guardrails that **fail closed**.
 
 [![pipeline](https://gitlab.com/clenkasoft/secure-llm-gateway/badges/main/pipeline.svg)](https://gitlab.com/clenkasoft/secure-llm-gateway/-/pipelines)
-[![coverage](https://gitlab.com/clenkasoft/secure-llm-gateway/badges/main/coverage.svg)](https://gitlab.com/clenkasoft/secure-llm-gateway/-/graphs/main/charts)
 
 ---
 

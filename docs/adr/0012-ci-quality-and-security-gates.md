@@ -52,6 +52,7 @@ The weekly scheduled pipeline re-runs the dependency audits: new CVEs are publis
   - Secret Detection scans the commits of each MR, not the full history. A full-history scan (`SECRET_DETECTION_HISTORIC_SCAN=true`) is required before the repository becomes public.
   - Image tags pin minor versions, not digests; a re-pushed tag would change the toolchain unnoticed.
   - Coverage thresholds are fixed numbers and need raising by hand as coverage grows.
+  - GitLab's coverage badge does not count coverage from child pipelines, so the project has no coverage badge. Coverage is enforced by the gates and shown in each merge request.
 - Follow-ups:
   - v0.6.0: images pinned by digest with automated updates; container scanning, SBOM and signing for our own images; move the test stack to MTP 2 and lift the `TestLogger` pin.
   - v1.0.0: full-history secret scan before making the project public.
