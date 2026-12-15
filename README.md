@@ -92,6 +92,22 @@ The Mock provider echoes what it received, so the response shows exactly what an
 
 The `guardrails` section of the response lists finding *types and counts* — never the values. Stop terminal 1 and send the request again: the gateway answers `503` and nothing reaches the provider (fail closed).
 
+### With Docker (recommended)
+
+Runs in WSL or any Linux/macOS shell with Docker Compose:
+
+```bash
+eval "$(bash services/gateway/tools/compose-key.sh)"   # local API key → .secrets/ (git-ignored), $KEY in your shell
+docker compose up --build -d
+
+curl -s http://localhost:8080/v1/chat -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{
+  "messages": [{"role": "user",
+    "content": "Mail jane@example.com about IBAN DE89 3704 0044 0532 0130 00 and card 4111 1111 1111 1111"}]
+}'
+```
+
+`docker compose stop guardrails` and the same request returns `503`: nothing reaches the provider (fail closed).
+
 ## Continuous integration
 
 Every merge request runs a pipeline that must pass before merging ([ADR-0007](docs/adr/0007-monorepo-child-pipelines.md), [ADR-0012](docs/adr/0012-ci-quality-and-security-gates.md)):

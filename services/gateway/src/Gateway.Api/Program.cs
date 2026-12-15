@@ -9,6 +9,13 @@ using Gateway.Api.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Secrets mounted as files (compose: .secrets/gateway; later Container Apps / Kubernetes secret
+// volumes). Each file is one value: file name = configuration key with "__" as separator,
+// content = value. Files instead of environment variables because `docker inspect` and process
+// listings show environment variables. Optional: outside containers the folder does not exist,
+// and user secrets are used instead. Added last, so mounted secrets win over everything else.
+builder.Configuration.AddKeyPerFile("/run/secrets", optional: true);
+
 builder.WebHost.ConfigureKestrel(kestrel =>
 {
     // Don't advertise the server software; it only helps attackers pick exploits.
