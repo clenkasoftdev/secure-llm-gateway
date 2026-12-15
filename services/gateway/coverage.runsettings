@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Code coverage settings for the coverlet collector ("XPlat Code Coverage").
+     Used by the CI test job; the same command works locally (see services/gateway/README.md). -->
+<RunSettings>
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="XPlat code coverage">
+        <Configuration>
+          <Format>cobertura</Format>
+          <!-- Only code explicitly marked [ExcludeFromCodeCoverage] is excluded. Deliberately no
+               GeneratedCodeAttribute: source generators in Gateway.Infrastructure made coverlet skip the
+               whole assembly. Generated code (e.g. [LoggerMessage]) is counted; tests execute it anyway. -->
+          <ExcludeByAttribute>ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>
+          <!-- Files written by source generators (here: the logging generator's Logging.g.cs) are
+               Microsoft's code, not ours. Their method bodies only run with logging enabled, which unit
+               tests with NullLogger never do, so counting them would report our classes as half untested. -->
+          <ExcludeByFile>**/obj/**/*.g.cs</ExcludeByFile>
+          <!-- Auto-properties have no logic to test; counting them only inflates the number. -->
+          <SkipAutoProps>true</SkipAutoProps>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+</RunSettings>

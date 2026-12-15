@@ -1,0 +1,132 @@
+# Parent pipeline (ADR-0007).
+#
+# This file only decides WHICH service pipelines run; each service owns its jobs in
+# services/<name>/.gitlab-ci.yml. That keeps this file small and lets a change to one
+# service build and test only that service.
+
+# ---------------------------------------------------------------------------
+# When does a pipeline exist at all?
+# ---------------------------------------------------------------------------
+# Exactly one pipeline per event, never a branch pipeline and an MR pipeline for the same push:
+#   - merge request                        → MR pipeline (this is what gates merging)
+#   - push to a branch that has an open MR → nothing extra (the MR pipeline covers it)
+#   - main, tags, schedules                → full pipeline
+# A push to a branch WITHOUT an MR creates no pipeline: open the draft MR first.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+    # Weekly scheduled run on main: new CVEs are published without any code change,
+    # so the dependency audit must also run when nobody pushes.
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  # A new push to an MR cancels the still-running pipeline for the old commit
+  # (only jobs marked interruptible — all of ours are).
+  auto_cancel:
+    on_new_commit: interruptible
+
+stages:
+  - scan
+  - services
+
+# ---------------------------------------------------------------------------
+# Security scanning (GitLab Free tier)
+# ---------------------------------------------------------------------------
+# Both run in EVERY pipeline, whatever changed: a secret can be committed in any file. This also
+# means every MR has a pipeline, which "Pipelines must succeed" needs (a docs-only MR would
+# otherwise have none and could not be merged).
+include:
+  - template: Jobs/SAST.gitlab-ci.yml               # Semgrep: C# and Python
+  - template: Jobs/Secret-Detection.gitlab-ci.yml   # Gitleaks-based, scans the MR's commits
+
+variables:
+  # Run the scanners in MR pipelines too; our workflow has no separate branch pipelines.
+  AST_ENABLE_MR_PIPELINES: "true"
+  # Findings at or above this severity fail the security gate (see ci/scripts/security_gate.py).
+  SAST_FAIL_SEVERITY: "High"
+  # Semgrep sends anonymised scan metrics unless told not to; nothing leaves CI that need not.
+  SAST_SEMGREP_METRICS: "false"
+
+# Extensions of the template jobs (merged into them, not replacing them).
+sast:
+  stage: scan
+  artifacts:
+    # Reports alone are not passed to later jobs; the gate needs the file itself.
+    paths:
+      - gl-sast-report.json
+
+secret_detection:
+  stage: scan
+  artifacts:
+    paths:
+      - gl-secret-detection-report.json
+
+# On the Free tier the scanners only report and there is no MR security widget, so a finding
+# would pass unnoticed. The gate turns findings into a failed pipeline.
+security-gate:
+  stage: scan
+  image: ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim   # same image as the guardrails jobs
+  interruptible: true
+  timeout: 5 minutes
+  rules:
+    # A tag points at a commit on main whose pipeline already passed the gate. GitLab's scanner
+    # templates do not create their jobs in tag pipelines, so there would be nothing to check.
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+  needs:
+    # optional: if a scanner job is not created, the pipeline still starts, and the gate then
+    # fails loudly on the missing report instead of the whole pipeline failing to be created.
+    - job: semgrep-sast
+      artifacts: true
+      optional: true
+    - job: secret_detection
+      artifacts: true
+      optional: true
+  script:
+    - python3 -I ci/scripts/security_gate.py
+
+# ---------------------------------------------------------------------------
+# Service pipelines
+# ---------------------------------------------------------------------------
+# Rules, the same pattern for every service:
+#   1. MR pipeline: run only if this service, the shared contract or this file changed.
+#      In MR pipelines GitLab compares `changes` with the MR's target branch, so this also
+#      works for the first push of a new branch.
+#   2. Anything else (main, tags, schedules): always run. What we release must have passed
+#      in full, not just the parts the last commit touched.
+
+guardrails:
+  stage: services
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths:
+          - services/guardrails/**/*
+          - contracts/**/*          # contract tests on both sides (ADR-0003)
+          - .gitlab-ci.yml
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+  # Start at once; the service pipelines do not wait for the scans.
+  needs: []
+  trigger:
+    include: services/guardrails/.gitlab-ci.yml
+    # depend: this job takes the child's result. Without it the parent turns green as soon
+    # as the child is *created*, and a failing test would not block the merge.
+    strategy: depend
+
+gateway:
+  stage: services
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths:
+          - services/gateway/**/*
+          - contracts/**/*
+          - .gitlab-ci.yml
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+  needs: []
+  trigger:
+    include: services/gateway/.gitlab-ci.yml
+    strategy: depend

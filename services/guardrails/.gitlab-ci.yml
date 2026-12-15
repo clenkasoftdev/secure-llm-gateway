@@ -1,0 +1,89 @@
+# Child pipeline: guardrails service (Python 3.13, uv).
+#
+# Triggered only by the parent pipeline (/.gitlab-ci.yml), which decides whether it runs.
+# Every job runs the same commands as a developer in the dev container, from the same lock file,
+# so "green locally" and "green in CI" mean the same thing.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "parent_pipeline"
+
+stages:
+  - check
+  - test
+
+variables:
+  # The cache must live inside the project directory: GitLab only caches paths below it.
+  UV_CACHE_DIR: $CI_PROJECT_DIR/.cache/uv
+  # Cache and venv are on different file systems in the runner; hard links would fail.
+  UV_LINK_MODE: copy
+  # Use the interpreter from the image. Never download one at job time: that would be an
+  # unpinned binary entering the build.
+  UV_PYTHON_DOWNLOADS: never
+  UV_NO_PROGRESS: "1"
+
+default:
+  # uv minor and Python minor pinned; same versions as the dev container (Debian trixie base)."
+  # Digest pinning and automated updates follow with the supply-chain milestone (v0.6.0).
+  image: ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim
+  interruptible: true
+  timeout: 10 minutes
+  before_script:
+    - cd services/guardrails
+    # --locked fails if uv.lock does not match pyproject.toml, instead of silently
+    # re-resolving. CI installs exactly what was reviewed.
+    - uv sync --locked
+  after_script:
+    # Keep the cache small: drop wheels that are cheap to rebuild from the cache.
+    - uv cache prune --ci
+  cache:
+    key:
+      prefix: guardrails-uv
+      files:
+        - services/guardrails/uv.lock
+    paths:
+      - .cache/uv
+
+lint:
+  stage: check
+  script:
+    # First pass writes the GitLab code-quality report, shown in the MR widget; it never fails.
+    # Second pass prints readable findings and fails the job.
+    - uv run ruff check --output-format=gitlab --output-file=gl-code-quality.json --exit-zero
+    - uv run ruff check
+    - uv run ruff format --check
+  artifacts:
+    when: always
+    expire_in: 1 week
+    reports:
+      codequality: services/guardrails/gl-code-quality.json
+
+types:
+  stage: check
+  script:
+    - uv run mypy
+
+dependency-audit:
+  stage: check
+  script:
+    # Audit the locked set (runtime and dev tools), not whatever the venv happens to hold.
+    # Hashes from the lock: pip-audit checks exactly those artifacts and installs nothing.
+    - uv export --locked --all-groups --no-emit-project --format requirements-txt --output-file /tmp/requirements.txt
+    - uv run pip-audit --requirement /tmp/requirements.txt --require-hashes --disable-pip --strict --progress-spinner off
+
+test:
+  stage: test
+  # No need to wait for lint and types: a test failure is worth seeing at the same time.
+  needs: []
+  script:
+    - uv run pytest --cov --cov-report=term --cov-report=xml:coverage.xml --junitxml=report.xml
+  # Reads the TOTAL line of the terminal report for the coverage badge and MR widget.
+  coverage: '/^TOTAL\s.*\s(\d+(?:\.\d+)?)%$/'
+  artifacts:
+    when: always
+    expire_in: 1 week
+    reports:
+      junit: services/guardrails/report.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: services/guardrails/coverage.xml
