@@ -70,6 +70,7 @@ One structured log entry per `/v1/chat` request in the category `Gateway.Audit`:
 cd services/gateway
 dotnet build
 dotnet test
+dotnet test --collect "XPlat Code Coverage" --settings coverage.runsettings   # with coverage, as in CI
 ```
 
 ## Run locally

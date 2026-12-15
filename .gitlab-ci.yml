@@ -55,3 +55,17 @@ guardrails:
     # depend: this job takes the child's result. Without it the parent turns green as soon
     # as the child is *created*, and a failing test would not block the merge.
     strategy: depend
+
+gateway:
+  stage: services
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths:
+          - services/gateway/**/*
+          - contracts/**/*
+          - .gitlab-ci.yml
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+  trigger:
+    include: services/gateway/.gitlab-ci.yml
+    strategy: depend
