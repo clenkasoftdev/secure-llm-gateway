@@ -93,13 +93,25 @@ The Mock provider echoes what it received, so the response shows exactly what an
 
 The `guardrails` section of the response lists finding *types and counts* — never the values. Stop terminal 1 and send the request again: the gateway answers `503` and nothing reaches the provider (fail closed).
 
+## Continuous integration
+
+Every merge request runs a pipeline that must pass before merging ([ADR-0007](docs/adr/0007-monorepo-child-pipelines.md), [ADR-0012](docs/adr/0012-ci-quality-and-security-gates.md)):
+
+| Stage | What runs |
+|---|---|
+| Scan (always) | SAST (Semgrep, C# and Python), Secret Detection, **security gate**: fails on any secret and on SAST findings rated High or above |
+| Guardrails (if changed) | ruff lint and format, `mypy --strict`, `pip-audit`, pytest with ≥ 90 % coverage |
+| Gateway (if changed) | format check, Release build with warnings as errors, vulnerable package check, tests with ≥ 90 % line and ≥ 80 % branch coverage |
+
+`main` is protected, and a weekly scheduled pipeline re-runs the dependency audits. Test results, coverage and lint findings appear directly in the merge request.
+
 ## Roadmap
 
 - [x] Architecture, ADRs, service contract
 - [x] Gateway core API + Mock provider + tests
 - [x] Guardrails service + tests
 - [x] Authentication, rate limiting, budgets
-- [ ] GitLab CI: parent/child pipelines, SAST, dependency, secret & container scanning
+- [x] GitLab CI: parent/child pipelines, SAST, dependency, secret & container scanning
 - [ ] Hardened images, SBOM (CycloneDX), cosign signing
 - [ ] Terraform for Azure Container Apps, keyless deploy via GitLab OIDC
 - [ ] Observability stack (OTel collector + Grafana) in `docker compose`

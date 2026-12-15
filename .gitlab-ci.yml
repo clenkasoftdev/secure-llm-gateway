@@ -46,6 +46,8 @@ variables:
   AST_ENABLE_MR_PIPELINES: "true"
   # Findings at or above this severity fail the security gate (see ci/scripts/security_gate.py).
   SAST_FAIL_SEVERITY: "High"
+  # Semgrep sends anonymised scan metrics unless told not to; nothing leaves CI that need not.
+  SAST_SEMGREP_METRICS: "false"
 
 # Extensions of the template jobs (merged into them, not replacing them).
 sast:

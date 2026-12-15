@@ -13,6 +13,7 @@ Format: lightweight [MADR](https://adr.github.io/madr/). One decision per file, 
 | [0007](0007-monorepo-child-pipelines.md) | Monorepo with per-service child pipelines | Accepted |
 | [0008](0008-keyless-deploy-gitlab-oidc.md) | Keyless deployment via GitLab OIDC | Accepted |
 | [0009](0009-deterministic-pii-detectors-first.md) | Deterministic PII detectors first | Accepted |
-| [0010](0010-hardened-devcontainer.md) | Hardened dev container with egress allowlist | Accepted |
 | [0011](0011-api-key-authentication.md) | API keys as prefixed random tokens, stored as peppered HMAC | Accepted |
+| [0012](0012-ci-quality-and-security-gates.md) | CI quality and security gates on the GitLab Free tier | Accepted |
+
 New ADRs: copy [`template.md`](template.md).
