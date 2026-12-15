@@ -229,6 +229,10 @@ container_scanning:
   variables:
     CS_IMAGE: $CI_REGISTRY_IMAGE/$SERVICE:$CI_COMMIT_SHA
     CS_IGNORE_UNFIXED: "true"
+    # Also scan the application's own libraries (NuGet in the gateway, Python packages in
+    # guardrails), not only OS packages. Off by default because Ultimate's dependency scanning
+    # covers them; on Free, without it the SBOM would list the base image but not our app.
+    CS_DISABLE_LANGUAGE_VULNERABILITY_SCAN: "false"
   after_script:
     # Every scan job writes the same file names; the gate needs one report per image.
     - cp gl-container-scanning-report.json "gl-container-scanning-$SERVICE.json"

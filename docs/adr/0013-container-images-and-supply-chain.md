@@ -42,6 +42,8 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - **Layer cache in the registry** (`<service>:buildcache`): restore and dependency layers are reused across pipelines.
 - **Container Scanning (Trivy, GitLab Free)** scans each image and writes a CycloneDX SBOM, kept 90 days with the pipeline. `CS_IGNORE_UNFIXED`: only vulnerabilities with an available fix are reported. A CVE without a fix cannot be acted on; reporting it would only keep the pipeline red and train everyone to ignore the gate.
 - **The security gate also evaluates the container reports** (`CONTAINER_FAIL_SEVERITY`, default High) and now runs last, in its own `gate` stage. Container findings are listed by package and version, which is what one needs to fix them.
+- **First full CI run** (15 Dec 2026): both images built rootless, pushed and scanned; 0 fixable vulnerabilities in either image, 0 secrets, 0 SAST findings at High or above. OS packages per SBOM: gateway 8 (glibc, OpenSSL, C++ runtime, CA certificates), guardrails 38 (the Python runtime and its libraries).
+- **The first SBOMs listed OS packages only.** GitLab's container scanning skips language packages by default (Ultimate's dependency scanning covers them), so neither NuGet nor Python packages appeared. `CS_DISABLE_LANGUAGE_VULNERABILITY_SCAN: "false"` makes the image scan and the SBOM cover the application's own libraries as they are in the image.
 
 ## Findings while building
 
