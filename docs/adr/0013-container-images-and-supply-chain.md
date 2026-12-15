@@ -31,7 +31,7 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 
 - **`compose.yaml`** runs both images with the same hardening as in the cloud: `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, memory and process limits.
 - **Two networks.** Guardrails is only on an `internal` network: no published port, no route out. Even a compromised guardrails container cannot send data anywhere. The gateway joins `internal` and `edge`, and is published on `127.0.0.1` only.
-- **Secrets as files, not environment variables.** Environment variables are visible through `docker inspect` and process listings. The gateway reads `/run/secrets` with ASP.NET Core's key-per-file configuration (file name = key, content = value). The same mechanism works for Container Apps and Kubernetes secret volumes later.
+- **Secrets as files, not environment variables.** Environment variables are visible through `docker inspect` and process listings. The gateway reads `/run/secrets` with ASP.NET Core's key-per-file configuration, which is part of the shared framework (file name = key, content = value). The same mechanism works for Container Apps and Kubernetes secret volumes later.
 - **Local keys created in WSL** by `tools/compose-key.sh` (openssl, same algorithm as `tools/new-api-key.cs`; cross-checked against an independent HMAC implementation). Files are readable only by the user and by the one host UID the container user maps to (rootless Docker, userns-remap or plain Docker are detected).
 
 ### Images in CI (task 4a)
@@ -44,6 +44,16 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - **The security gate also evaluates the container reports** (`CONTAINER_FAIL_SEVERITY`, default High) and now runs last, in its own `gate` stage. Container findings are listed by package and version, which is what one needs to fix them.
 - **First full CI run** (15 Dec 2026): both images built rootless, pushed and scanned; 0 fixable vulnerabilities in either image, 0 secrets, 0 SAST findings at High or above. OS packages per SBOM: gateway 8 (glibc, OpenSSL, C++ runtime, CA certificates), guardrails 38 (the Python runtime and its libraries).
 - **The first SBOMs listed OS packages only.** GitLab's container scanning skips language packages by default (Ultimate's dependency scanning covers them), so neither NuGet nor Python packages appeared. `CS_DISABLE_LANGUAGE_VULNERABILITY_SCAN: "false"` makes the image scan and the SBOM cover the application's own libraries as they are in the image.
+
+### Signing and release (task 4b)
+
+- **Keyless signing with cosign (Sigstore).** GitLab issues the sign job a short-lived OIDC token (`id_tokens`, audience `sigstore`); Sigstore's Fulcio turns it into a certificate valid for minutes that names exactly this project, this CI file and this branch. There is no signing key to store, leak or rotate.
+- **Only images built on `main` are signed**, after their service's tests, the image scan and the security gate passed. MR images stay unsigned on purpose: "signed" means "accepted into main".
+- **Signed by digest, never by tag**: a tag can be moved to other content, a digest cannot.
+- **The SBOM is attached as a signed CycloneDX attestation**, so anyone who pulls an image can verify who built it and what is in it (`cosign verify-attestation --type cyclonedx`).
+- **Every signature is verified in the same job**, against the expected identity (`<project URL>//.gitlab-ci.yml@refs/heads/main`, issuer `https://gitlab.com`), before the job reports success.
+- **Release tags promote, they do not rebuild.** A version tag (`vX.Y.Z`) adds the version to the images main built for that commit, after verifying their signature; an image whose signature does not verify cannot become a release. What is released is bit for bit what was tested.
+- **Accepted trade-off: the public transparency log.** Signatures and certificates are recorded in Sigstore's public Rekor log. It contains no code and no image content, but the project path, branch, commit SHA and pipeline ID become public, before the project itself is (v1.0).
 
 ## Findings while building
 
@@ -65,4 +75,4 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - Positive: debugging needs other tools (`docker cp`, ephemeral debug containers), because there is no shell to `exec` into. Accepted on purpose.
 - Negative: the gateway image (185 MB) is larger than hoped; most of it is the ASP.NET runtime.
 - Negative: with `CS_IGNORE_UNFIXED`, known but unfixed CVEs are invisible in the gate; they still appear in the full scanner output and the SBOM.
-- Open (later tasks of this milestone): signing and verification; digest pins for all images, including `moby/buildkit:rootless`, which is not even version-pinned yet; `hatchling`, the guardrails build backend, is fetched unpinned at build time.
+- Open (later tasks of this milestone): digest pins for all images, including `moby/buildkit:rootless` and `alpine` (cosign, crane), which are not even version-pinned yet; `hatchling`, the guardrails build backend, is fetched unpinned at build time; several gateway packages are still on their first .NET 10 release (e.g. `JwtBearer` 10.0.0 while the runtime is 10.0.16), to be kept current by automated updates.
