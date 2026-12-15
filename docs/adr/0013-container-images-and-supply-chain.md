@@ -33,7 +33,15 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - **Two networks.** Guardrails is only on an `internal` network: no published port, no route out. Even a compromised guardrails container cannot send data anywhere. The gateway joins `internal` and `edge`, and is published on `127.0.0.1` only.
 - **Secrets as files, not environment variables.** Environment variables are visible through `docker inspect` and process listings. The gateway reads `/run/secrets` with ASP.NET Core's key-per-file configuration (file name = key, content = value). The same mechanism works for Container Apps and Kubernetes secret volumes later.
 - **Local keys created in WSL** by `tools/compose-key.sh` (openssl, same algorithm as `tools/new-api-key.cs`; cross-checked against an independent HMAC implementation). Files are readable only by the user and by the one host UID the container user maps to (rootless Docker, userns-remap or plain Docker are detected).
-- **Verified end to end in compose** (15 Dec 2026): `200` with redacted PII, `422` on prompt injection, `401` without key, `503` with guardrails stopped (fail closed); no secrets in `docker inspect`; guardrails cannot even resolve external names.
+
+### Images in CI (task 4a)
+
+- **Image jobs live in the parent pipeline**, not in the service children: GitLab does not support keyless signing (OIDC `id_tokens`) in child pipelines. They use the same "did this service change?" rules as the service pipelines (`!reference`), so an MR that touches only one service builds only that image.
+- **Daemonless, rootless builds** with BuildKit (`moby/buildkit:rootless`, `buildctl-daemonless.sh`): no Docker daemon and no root inside the build container. GitLab.com's hosted runners are privileged anyway; the build does not depend on that, so it also runs on hardened self-managed runners.
+- **Every image is pushed as `<service>:<commit SHA>`** with OCI labels for revision and build time, and its digest is recorded (BuildKit metadata → dotenv artifact) for signing by digest in task 4b. MR images are pushed too, because the scanner pulls from the registry; a registry cleanup policy removes them.
+- **Layer cache in the registry** (`<service>:buildcache`): restore and dependency layers are reused across pipelines.
+- **Container Scanning (Trivy, GitLab Free)** scans each image and writes a CycloneDX SBOM, kept 90 days with the pipeline. `CS_IGNORE_UNFIXED`: only vulnerabilities with an available fix are reported. A CVE without a fix cannot be acted on; reporting it would only keep the pipeline red and train everyone to ignore the gate.
+- **The security gate also evaluates the container reports** (`CONTAINER_FAIL_SEVERITY`, default High) and now runs last, in its own `gate` stage. Container findings are listed by package and version, which is what one needs to fix them.
 
 ## Findings while building
 
@@ -52,4 +60,5 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - Positive: both images pass typical admission policies (non-root, read-only, no capabilities) without exceptions.
 - Positive: debugging needs other tools (`docker cp`, ephemeral debug containers), because there is no shell to `exec` into. Accepted on purpose.
 - Negative: the gateway image (185 MB) is larger than hoped; most of it is the ASP.NET runtime.
-- Open (later tasks of this milestone): CI image builds, scanning, SBOM, signing; digest pins; `hatchling`, the guardrails build backend, is fetched unpinned at build time.
+- Negative: with `CS_IGNORE_UNFIXED`, known but unfixed CVEs are invisible in the gate; they still appear in the full scanner output and the SBOM.
+- Open (later tasks of this milestone): signing and verification; digest pins for all images, including `moby/buildkit:rootless`, which is not even version-pinned yet; `hatchling`, the guardrails build backend, is fetched unpinned at build time.

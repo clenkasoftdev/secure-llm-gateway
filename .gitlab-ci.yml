@@ -30,6 +30,8 @@ workflow:
 stages:
   - scan
   - services
+  - images
+  - gate
 
 # ---------------------------------------------------------------------------
 # Security scanning (GitLab Free tier)
@@ -38,8 +40,9 @@ stages:
 # means every MR has a pipeline, which "Pipelines must succeed" needs (a docs-only MR would
 # otherwise have none and could not be merged).
 include:
-  - template: Jobs/SAST.gitlab-ci.yml               # Semgrep: C# and Python
-  - template: Jobs/Secret-Detection.gitlab-ci.yml   # Gitleaks-based, scans the MR's commits
+  - template: Jobs/SAST.gitlab-ci.yml                 # Semgrep: C# and Python
+  - template: Jobs/Secret-Detection.gitlab-ci.yml     # Gitleaks-based, scans the MR's commits
+  - template: Jobs/Container-Scanning.gitlab-ci.yml   # Trivy: our images; also writes a CycloneDX SBOM
 
 variables:
   # Run the scanners in MR pipelines too; our workflow has no separate branch pipelines.
@@ -48,6 +51,9 @@ variables:
   SAST_FAIL_SEVERITY: "High"
   # Semgrep sends anonymised scan metrics unless told not to; nothing leaves CI that need not.
   SAST_SEMGREP_METRICS: "false"
+  # Container findings at or above this severity fail the gate. Only fixable ones are reported
+  # (CS_IGNORE_UNFIXED below): a CVE without a fix cannot be acted on and would block forever.
+  CONTAINER_FAIL_SEVERITY: "High"
 
 # Extensions of the template jobs (merged into them, not replacing them).
 sast:
@@ -66,7 +72,7 @@ secret_detection:
 # On the Free tier the scanners only report and there is no MR security widget, so a finding
 # would pass unnoticed. The gate turns findings into a failed pipeline.
 security-gate:
-  stage: scan
+  stage: gate
   image: ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim   # same image as the guardrails jobs
   interruptible: true
   timeout: 5 minutes
@@ -83,6 +89,13 @@ security-gate:
       artifacts: true
       optional: true
     - job: secret_detection
+      artifacts: true
+      optional: true
+    # Image scans exist only when the image was built in this pipeline.
+    - job: scan-gateway-image
+      artifacts: true
+      optional: true
+    - job: scan-guardrails-image
       artifacts: true
       optional: true
   script:
@@ -130,3 +143,110 @@ gateway:
   trigger:
     include: services/gateway/.gitlab-ci.yml
     strategy: depend
+
+# ---------------------------------------------------------------------------
+# Container images (ADR-0013)
+# ---------------------------------------------------------------------------
+# In the parent pipeline, not in the service children: keyless signing with GitLab's OIDC token
+# (next step) is not supported in child pipelines.
+#
+# Every image is pushed as <registry>/<service>:<commit SHA>. MR images are pushed too, because
+# the scanner pulls from the registry; the registry cleanup policy removes them again.
+
+.build-image:
+  stage: images
+  # Daemonless and rootless: no Docker daemon, no root inside the build container.
+  # (GitLab.com's hosted runners are privileged anyway; the build itself does not rely on it.)
+  image:
+    name: moby/buildkit:rootless
+    entrypoint: [""]          # the image would otherwise start a BuildKit daemon and hang
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+  interruptible: true
+  timeout: 20 minutes
+  needs: []                   # start at once; tests run in parallel in the service pipelines
+  before_script:
+    # Registry login for buildctl: rootless builds read ~/.docker/config.json themselves.
+    # The job token is valid for this job only and can only push to this project's registry.
+    - mkdir -p ~/.docker
+    - |
+      auth=$(printf '%s:%s' "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" | base64 | tr -d '\n')
+      printf '{"auths":{"%s":{"auth":"%s"}}}' "$CI_REGISTRY" "$auth" > ~/.docker/config.json
+  script:
+    - image="$CI_REGISTRY_IMAGE/$SERVICE"
+    # --export-cache/--import-cache: layer cache in the registry, so unchanged layers
+    #   (restore, dependency install) are not rebuilt in every pipeline.
+    # label: links every image to the exact commit it was built from.
+    # --metadata-file: records the pushed image's digest for scanning and signing by digest.
+    - >
+      buildctl-daemonless.sh build
+      --frontend dockerfile.v0
+      --local context=services/$SERVICE
+      --local dockerfile=services/$SERVICE
+      --opt label:org.opencontainers.image.revision=$CI_COMMIT_SHA
+      --opt label:org.opencontainers.image.created=$CI_PIPELINE_CREATED_AT
+      --import-cache type=registry,ref=$image:buildcache
+      --export-cache type=registry,ref=$image:buildcache,mode=max
+      --output type=image,name=$image:$CI_COMMIT_SHA,push=true
+      --metadata-file metadata.json
+    # Block scalar (|): the sed pattern contains ": " and "*", which plain YAML would misread.
+    - |
+      digest=$(sed -n 's/.*"containerimage.digest": *"\([^"]*\)".*/\1/p' metadata.json)
+      test -n "$digest" || { echo "No image digest in metadata.json"; cat metadata.json; exit 1; }
+      echo "Pushed $image@$digest"
+      # Hand the digest to later jobs (signing) as a variable.
+      echo "${SERVICE_VAR}_IMAGE_DIGEST=$digest" > image.env
+  artifacts:
+    reports:
+      dotenv: image.env
+
+build-gateway-image:
+  extends: .build-image
+  variables:
+    SERVICE: gateway
+    SERVICE_VAR: GATEWAY
+  rules: !reference [gateway, rules]      # same "did it change?" rules as the gateway pipeline
+
+build-guardrails-image:
+  extends: .build-image
+  variables:
+    SERVICE: guardrails
+    SERVICE_VAR: GUARDRAILS
+  rules: !reference [guardrails, rules]
+
+# The template's own job scans $CS_IMAGE, which we do not set; it only serves as the base for
+# one scan job per image below.
+container_scanning:
+  rules:
+    - when: never
+
+.scan-image:
+  extends: container_scanning
+  stage: images
+  interruptible: true
+  variables:
+    CS_IMAGE: $CI_REGISTRY_IMAGE/$SERVICE:$CI_COMMIT_SHA
+    CS_IGNORE_UNFIXED: "true"
+  after_script:
+    # Every scan job writes the same file names; the gate needs one report per image.
+    - cp gl-container-scanning-report.json "gl-container-scanning-$SERVICE.json"
+    - cp gl-sbom-report.cdx.json "sbom-$SERVICE.cdx.json"
+  artifacts:
+    paths:
+      - gl-container-scanning-$SERVICE.json
+      - sbom-$SERVICE.cdx.json        # CycloneDX SBOM of the image, kept with the pipeline
+    expire_in: 90 days
+
+scan-gateway-image:
+  extends: .scan-image
+  variables:
+    SERVICE: gateway
+  needs: [build-gateway-image]
+  rules: !reference [gateway, rules]
+
+scan-guardrails-image:
+  extends: .scan-image
+  variables:
+    SERVICE: guardrails
+  needs: [build-guardrails-image]
+  rules: !reference [guardrails, rules]

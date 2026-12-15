@@ -1,15 +1,20 @@
 """Fail the pipeline on security findings.
 
-GitLab's SAST and Secret Detection jobs only *report*: they pass even when they find something,
-and on the Free tier there is no merge request widget showing the results. This gate reads their
-JSON reports and turns findings into a failed job, so a finding blocks the merge.
+GitLab's SAST, Secret Detection and Container Scanning jobs only *report*: they pass even when
+they find something, and on the Free tier there is no merge request widget showing the results.
+This gate reads their JSON reports and turns findings into a failed job, so a finding blocks
+the merge.
 
 Policy:
   - Secret Detection: every finding fails. A committed secret is compromised, whatever its severity.
   - SAST: findings at or above SAST_FAIL_SEVERITY (default: High) fail; lower ones are listed only.
+  - Container Scanning: findings at or above CONTAINER_FAIL_SEVERITY (default: High) fail. The
+    scanner runs with CS_IGNORE_UNFIXED, so the reports only contain vulnerabilities that have a
+    fix: something we can act on by rebuilding or updating, never a permanent red pipeline.
 
-A missing or unreadable report also fails: a scanner that silently produced nothing must not
-look like a clean result.
+A missing or unreadable SAST or secret report also fails: a scanner that silently produced
+nothing must not look like a clean result. Container reports exist only when an image was built
+in this pipeline (an MR that changes no service builds none); every report that exists is checked.
 
 Output never includes code extracts or matched values, only rule, file and line. The secret
 report may contain the secret itself; printing it would copy it into the job log.
@@ -46,7 +51,12 @@ def rank(severity: str | None) -> int:
 
 def describe(finding: dict[str, Any]) -> str:
     location = finding.get("location") or {}
-    where = f"{location.get('file', '?')}:{location.get('start_line', '?')}"
+    dependency = location.get("dependency") or {}
+    if dependency:  # container report: package and version instead of file and line
+        package = (dependency.get("package") or {}).get("name", "?")
+        where = f"{package} {dependency.get('version', '?')}"
+    else:
+        where = f"{location.get('file', '?')}:{location.get('start_line', '?')}"
     severity = finding.get("severity", "Unknown")
     return f"[{severity}] {finding.get('name', 'unnamed rule')} at {where}"
 
@@ -62,10 +72,18 @@ def gate(report: Path, fail_from: str) -> bool:
     return not blocking
 
 
+def threshold(variable: str) -> str | None:
+    value = os.environ.get(variable, "High")
+    if value not in SEVERITY_ORDER:
+        print(f"{variable} must be one of {SEVERITY_ORDER}, got {value!r}")
+        return None
+    return value
+
+
 def main() -> int:
-    sast_threshold = os.environ.get("SAST_FAIL_SEVERITY", "High")
-    if sast_threshold not in SEVERITY_ORDER:
-        print(f"SAST_FAIL_SEVERITY must be one of {SEVERITY_ORDER}, got {sast_threshold!r}")
+    sast_threshold = threshold("SAST_FAIL_SEVERITY")
+    container_threshold = threshold("CONTAINER_FAIL_SEVERITY")
+    if sast_threshold is None or container_threshold is None:
         return 2
 
     # (report file, lowest severity that fails). "Info" for secrets = every finding fails.
@@ -73,6 +91,11 @@ def main() -> int:
         (Path("gl-secret-detection-report.json"), "Info"),
         (Path("gl-sast-report.json"), sast_threshold),
     ]
+    # One report per scanned image, renamed by its job (gl-container-scanning-<service>.json).
+    container_reports = sorted(Path().glob("gl-container-scanning-*.json"))
+    checks += [(report, container_threshold) for report in container_reports]
+    if not container_reports:
+        print("Container scanning: no image built in this pipeline, nothing to check")
 
     passed = True
     for report, fail_from in checks:
