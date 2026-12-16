@@ -1,7 +1,7 @@
 # ADR-0013: Container images and supply chain
 
-- **Status:** Proposed (written alongside milestone v0.6.0; accepted at its release)
-- **Date:** 2026-12-15
+- **Status:** Accepted (v0.6.0)
+- **Date:** 2026-12-16 (written alongside the milestone from 2026-12-15)
 
 ## Context
 
@@ -61,9 +61,10 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - **Images are pinned by digest** (`docker:pinDigests`): tag for readability, digest for immutability. Renovate adds the digests and refreshes them weekly, in one grouped MR. Images used by GitLab's own security templates (Semgrep, Gitleaks, Trivy) are GitLab's and stay unpinned.
 - **A dedicated bot account, not a person's token.** On GitLab.com Free there are no project access tokens, and Renovate needs the `api` scope. A separate user `clenkasoft-bot` (display name "Clenkasoft Renovate Bot") with Developer rights on the maintained projects only holds that token; a leak reaches these projects, not everything its owner can access.
 - **Renovate runs from its own project, `clenkasoft/renovate-runner`**, daily. A run there costs about two minutes; inside this project, every run had triggered the full pipeline. The bot's token is a masked, protected variable of the runner project only: this project, which builds and signs the images, holds no API token at all.
-- **Updates in batches, rebases only on conflicts.** Regular updates are proposed on Monday mornings (`schedule`); vulnerability fixes found via OSV come at any time. MRs are rebased only when they conflict (`rebaseWhen: conflicted`): with fast-forward merges, rebasing every open MR after each merge started a full pipeline per MR. To merge, rebase the one MR in GitLab.
+- **Updates in batches, rebases only on conflicts.** Regular updates are proposed on Monday mornings (`schedule`), and open MRs are only updated then too (`updateNotScheduled: false`): by default Renovate refreshes existing MRs at any time, and each refresh starts a pipeline. Vulnerability fixes found via OSV come at any time. MRs are rebased only when they conflict (`rebaseWhen: conflicted`): with fast-forward merges, rebasing every open MR after each merge started a full pipeline per MR. To merge, rebase the one MR in GitLab.
 - **Supply-chain delay:** a release must be 3 days old before Renovate proposes it (`minimumReleaseAge`); compromised releases are usually withdrawn within hours. Vulnerability fixes found via OSV are proposed regardless.
 - **Guard rails in the config:** .NET packages and images stay below version 11 (lesson from the KeyPerFile finding); the uv build image stays on Python 3.13 to match the distroless runtime; the .NET test stack and the .NET servicing packages are updated as groups, because partial updates break them.
+- **New CVEs between commits: Renovate's vulnerability alerts, no scheduled re-scan.** This project has no scheduled pipeline since Renovate moved out. On each daily run, Renovate checks dependencies against the OSV database (`osvVulnerabilityAlerts`, still marked experimental in Renovate) and proposes fix MRs; its default settings for vulnerability fixes have no schedule and no minimum release age. Coverage, per Renovate's documentation: *direct* NuGet and Python dependencies, plus the complete `uv.lock` (uv projects are the one exception to "direct only"). Container images are not checked. A weekly audit-only pipeline was considered and left out for now (see Alternatives and Consequences).
 - **`hatchling` is pinned exactly** in `pyproject.toml`: it runs code in every build, including the image build, and `uv.lock` does not cover build backends.
 
 ## Findings while building
@@ -84,6 +85,7 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - **Alpine-based images** — smaller, but musl instead of glibc changes behaviour (DNS, performance, Python wheels) and the .NET chiseled images are maintained by Microsoft with the same release cadence as the runtime.
 - **`python:3.13-slim` as Python runtime** — simpler, but brings a shell, `apt` and `pip` into production.
 - **Environment variables for secrets** (`env_file`) — common, but visible to anyone who can run `docker inspect`.
+- **A weekly audit-only pipeline** (`pip-audit`, `dotnet list package --vulnerable`, a re-scan of `main`'s images) — closes the two gaps listed under Consequences for a few CI minutes per week. Deferred: until v1.0 the project runs on the limited free CI quota, and the gaps are covered at the next pipeline of any MR.
 
 ## Consequences
 
@@ -93,3 +95,4 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - Negative: with `CS_IGNORE_UNFIXED`, known but unfixed CVEs are invisible in the gate; they still appear in the full scanner output and the SBOM.
 - Negative: the bot token expires (at most one year on GitLab.com) and must be rotated by hand; an expired token stops updates silently except for a failed job in the runner project.
 - Negative: `cosign` and `crane` are installed from Alpine's package repository at job time; their versions follow the pinned Alpine image, not an exact pin of their own.
+- Negative: without a scheduled re-scan, two kinds of new CVEs surface only at the next pipeline, not when they are published. (1) Transitive NuGet packages: there is no NuGet lock file, so Renovate does not see them; NuGet's audit fails the next build (as with `Microsoft.Bcl.Cryptography`). (2) OS packages in the released images: they are re-scanned when an image is rebuilt, which Renovate's weekly base-image digest updates trigger regularly, but not on a fixed schedule.

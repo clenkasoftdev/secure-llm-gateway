@@ -15,7 +15,7 @@ ADR-0007 fixed the pipeline *structure* (parent pipeline, one child per service)
 
 **Merge protection.** `main` is protected (no direct pushes); MRs need a successful pipeline and resolved threads. Every MR has a pipeline, because the security jobs run unconditionally (a docs-only MR would otherwise have none and could not be merged).
 
-**One pipeline per event.** MR pipelines for merge requests; full pipelines on `main`, tags and a weekly schedule. No duplicate branch pipelines. Service children run in MRs only when their service, the contract or the CI definition changed; on `main` everything runs.
+**One pipeline per event.** MR pipelines for merge requests; full pipelines on `main`, tags and schedules (no schedule is configured since v0.6.0, see below). No duplicate branch pipelines. Service children run in MRs only when their service, the contract or the CI definition changed; on `main` everything runs.
 
 **Quality gates per service**, defined next to the code they check:
 
@@ -28,7 +28,7 @@ ADR-0007 fixed the pipeline *structure* (parent pipeline, one child per service)
 | Coverage gate | 90 % lines (`fail_under`) | 90 % lines, 80 % branches (ReportGenerator summary) |
 | Dependencies | `pip-audit` on the locked, hashed set | `dotnet list package --vulnerable --include-transitive` |
 
-The weekly scheduled pipeline re-runs the dependency audits: new CVEs are published without any code change.
+New CVEs are published without any code change. Until v0.6.0 a weekly scheduled pipeline re-ran the audits; since then Renovate's vulnerability alerts cover this, with two gaps recorded in [ADR-0013](0013-container-images-and-supply-chain.md).
 
 **Security gate in the parent pipeline.** GitLab SAST (Semgrep, C# and Python) and Secret Detection run in every pipeline. `ci/scripts/security_gate.py` reads both reports and fails the pipeline on **any** secret and on SAST findings at or above `High` (`SAST_FAIL_SEVERITY`). A missing or unreadable report also fails. The gate prints rule, file and line only, never matched values: the secret report may contain the secret itself.
 
@@ -50,7 +50,7 @@ The weekly scheduled pipeline re-runs the dependency audits: new CVEs are publis
 - Negative / accepted trade-offs:
   - Semgrep's C# parser does not support C# 12 primary constructors; 7 declarations are partly unanalysed (≈ 99.4 % of lines parsed). The .NET analyzers in the build cover C# with the real compiler.
   - Secret Detection scans the commits of each MR, not the full history. A full-history scan (`SECRET_DETECTION_HISTORIC_SCAN=true`) is required before the repository becomes public.
-  - Image tags pin minor versions, not digests; a re-pushed tag would change the toolchain unnoticed.
+  - Image tags pin minor versions, not digests; a re-pushed tag would change the toolchain unnoticed. (Resolved in v0.6.0: images are pinned by digest and kept current by Renovate, [ADR-0013](0013-container-images-and-supply-chain.md).)
   - GitLab's coverage badge does not count coverage from child pipelines, so the project has no coverage badge. Coverage is enforced by the gates and shown in each merge request.
   - Coverage thresholds are fixed numbers and need raising by hand as coverage grows.
 - Follow-ups:
@@ -66,6 +66,8 @@ xunit.v3 4.x supports only Microsoft.Testing.Platform (MTP) 2, and MTP 2 no long
 | JUnit report | `JunitXml.TestLogger` (`--logger junit`) | xunit's built-in report (`--report-xunit-junit`) |
 | Coverage | `coverlet.collector` + `coverage.runsettings` | `coverlet.MTP` + `testconfig.json` (`--coverlet --config-file`) |
 | Packages | `Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`, `coverlet.collector`, `JunitXml.TestLogger` | `coverlet.MTP` (xunit.v3 brings the platform) |
+
+First run (16 Dec 2026): 115 tests (67 unit, 48 API), coverage on the three application assemblies 96.9 % lines and 84.8 % branches (before: 96.2 % and 86.2 %). The branch value shifted with the coverlet version (6.0.4 to 10.1.1), not with the code; both stay well above the gates.
 
 Decisions:
 
