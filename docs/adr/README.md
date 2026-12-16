@@ -15,6 +15,7 @@ Format: lightweight [MADR](https://adr.github.io/madr/). One decision per file, 
 | [0009](0009-deterministic-pii-detectors-first.md) | Deterministic PII detectors first | Accepted |
 | [0011](0011-api-key-authentication.md) | API keys as prefixed random tokens, stored as peppered HMAC | Accepted |
 | [0012](0012-ci-quality-and-security-gates.md) | CI quality and security gates on the GitLab Free tier | Accepted |
-| [0013](0013-container-images-and-supply-chain.md) | Container images and supply chain | Proposed |
+| [0013](0013-container-images-and-supply-chain.md) | Container images and supply chain | Accepted |
+| [0014](0014-azure-container-apps-deployment.md) | Deployment to Azure Container Apps | Proposed |
 
 New ADRs: copy [`template.md`](template.md).

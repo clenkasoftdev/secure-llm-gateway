@@ -23,3 +23,11 @@ Deploying to Azure requires CI to authenticate. Storing a service principal secr
 
 - Positive: no Azure credential exists in GitLab; tokens live minutes; access is bound to project and branch.
 - Negative: slightly more setup (federated credential in Terraform). Documented in `infra/README.md`.
+
+## Update 2026-12-16: implementation on GitLab Free
+
+Implemented with [ADR-0014](0014-azure-container-apps-deployment.md), with two differences from the decision above:
+
+- **No GitLab environment approval.** Protected environments and deployment approvals are GitLab Premium features. Instead, `terraform apply` is a manual job on `main` that applies exactly the plan shown by the automatic `plan` job.
+- **Subject led by the project ID, not the path** (`project_id:<id>:ref_type:branch:ref:main`): a renamed path could be registered by someone else, a project ID is never reused.
+- **Federated credential and roles from a bootstrap script, not from Terraform.** The identity the pipeline logs in with cannot be created by that pipeline. A subscription Owner runs `infra/bootstrap/bootstrap.sh` once; it also makes all role assignments, so the deploy identity itself has no right to assign roles. The setup is documented in `infra/README.md`.
