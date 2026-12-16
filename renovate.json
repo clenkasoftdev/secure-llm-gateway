@@ -1,0 +1,79 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Dependency updates for secure-llm-gateway (ADR-0013). Runs weekly from the scheduled pipeline",
+    "as the bot account clenkasoft-bot; every proposal is an MR that must pass the full pipeline."
+  ],
+  "extends": [
+    "config:recommended",
+    "docker:pinDigests",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "timezone": "Europe/Berlin",
+  "labels": ["dependencies"],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 0,
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "osvVulnerabilityAlerts": true,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["* * 1-7 * 1"]
+  },
+  "packageRules": [
+    {
+      "description": "Supply-chain delay: a release must be 3 days old before it is proposed. Compromised releases are usually pulled within hours. Security fixes from OSV skip the wait.",
+      "matchUpdateTypes": ["major", "minor", "patch", "digest"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Stay on .NET 10 (LTS). Microsoft.Extensions/AspNetCore 11.x in a .NET 10 app mixes framework generations (ADR-0013, KeyPerFile finding). Moving to a new .NET major is a deliberate project, not an automated update.",
+      "matchDatasources": ["nuget"],
+      "matchPackageNames": ["Microsoft.AspNetCore.**", "Microsoft.Extensions.**", "System.**"],
+      "allowedVersions": "<11"
+    },
+    {
+      "description": "Same for the .NET SDK and runtime images.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["mcr.microsoft.com/dotnet/**"],
+      "allowedVersions": "<11"
+    },
+    {
+      "description": "Keep Python on 3.13 in the uv build image (the runtime image is distroless Debian 13, also Python 3.13).",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ghcr.io/astral-sh/uv"],
+      "allowedVersions": "/-python3\\.13-trixie-slim$/"
+    },
+    {
+      "description": ".NET servicing packages move together, one MR.",
+      "matchDatasources": ["nuget"],
+      "matchPackageNames": ["Microsoft.AspNetCore.**", "Microsoft.Extensions.**"],
+      "groupName": ".NET 10 servicing"
+    },
+    {
+      "description": "Test stack moves together (xunit, test SDK, test logger, coverage): partial updates break the runner.",
+      "matchDatasources": ["nuget"],
+      "matchPackageNames": ["xunit.**", "Microsoft.NET.Test.Sdk", "JunitXml.TestLogger", "coverlet.**", "Microsoft.Testing.**"],
+      "groupName": ".NET test stack"
+    },
+    {
+      "description": "Python dev tools in one MR.",
+      "matchManagers": ["pep621"],
+      "matchDepTypes": ["dependency-groups"],
+      "groupName": "Python dev tools"
+    },
+    {
+      "description": "All digest pins and digest refreshes in one MR per week.",
+      "matchUpdateTypes": ["digest", "pin", "pinDigest"],
+      "groupName": "container image digests"
+    },
+    {
+      "description": "Major updates are never grouped and are labelled for a closer look.",
+      "matchUpdateTypes": ["major"],
+      "addLabels": ["major-update"]
+    }
+  ]
+}

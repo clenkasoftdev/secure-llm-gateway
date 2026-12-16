@@ -9,14 +9,13 @@
 # Build context: services/gateway (see .dockerignore: only global.json, props and src/ are sent).
 #   docker build -t secure-llm-gateway/gateway services/gateway
 
-# Image versions are pinned to the .NET minor and Ubuntu release here; digest pins follow in a
-# later task of this milestone.
-ARG DOTNET_VERSION=10.0
+# Base images: tag for readability, digest for immutability. Renovate adds and updates the
+# digests (renovate.json); the tags stay on .NET 10 and Ubuntu 24.04 (noble).
 
 # ---------------------------------------------------------------------------------------------
 # Build stage
 # ---------------------------------------------------------------------------------------------
-FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION}-noble AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS build
 WORKDIR /src
 
 # No background processes: by default the .NET CLI leaves MSBuild worker nodes and the build
@@ -44,15 +43,15 @@ COPY src/ src/
 RUN dotnet publish src/Gateway.Api/Gateway.Api.csproj \
       --configuration Release \
       --no-restore \
-      --output /app \
       --disable-build-servers \
+      --output /app \
       -p:UseAppHost=false \
       -p:ContinuousIntegrationBuild=true
 
 # ---------------------------------------------------------------------------------------------
 # Runtime stage
 # ---------------------------------------------------------------------------------------------
-FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION}-noble-chiseled AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled AS runtime
 
 LABEL org.opencontainers.image.title="secure-llm-gateway-gateway" \
       org.opencontainers.image.description="Public API of secure-llm-gateway: auth, limits, budgets, guardrails, audit" \

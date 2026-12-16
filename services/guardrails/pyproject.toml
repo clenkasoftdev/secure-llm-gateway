@@ -23,8 +23,14 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling"]
+# Exact version: the build backend runs code during every build (also in the image build) and is
+# not covered by uv.lock. Renovate proposes updates.
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# Explicit rather than auto-detected: the build fails clearly if the package moves.
+packages = ["src/guardrails"]
 
 # ---------------------------------------------------------------------------
 # Lint: ruff replaces flake8, isort, pyupgrade and bandit in one fast tool.

@@ -9,7 +9,7 @@
 #   docker build -t secure-llm-gateway/guardrails services/guardrails
 
 # Both stages use Python 3.13 on Debian 13 (trixie): the compiled wheels (pydantic-core) are built
-# for the same Python minor and C library they run on. Digest pins follow later in this milestone.
+# for the same Python minor and C library they run on. Renovate adds and updates the digests.
 
 # ---------------------------------------------------------------------------------------------
 # Build stage
