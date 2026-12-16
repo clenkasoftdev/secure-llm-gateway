@@ -406,5 +406,9 @@ renovate:
     RENOVATE_REQUIRE_CONFIG: required
     # RENOVATE_GIT_AUTHOR (the bot's name and e-mail) is a project CI/CD variable.
     LOG_LEVEL: info
+    # GitLab.com runners run on Google Cloud. Without this, Renovate's Google auth library finds
+    # the runner VM's metadata server, fails to get a token there and gives up on gcr.io entirely
+    # (no distroless digests). "none": no metadata server, so gcr.io is accessed anonymously.
+    METADATA_SERVER_DETECTION: "none"
   script:
     - renovate
