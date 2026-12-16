@@ -69,9 +69,14 @@ One structured log entry per `/v1/chat` request in the category `Gateway.Audit`:
 ```bash
 cd services/gateway
 dotnet build
-dotnet test
-dotnet test --collect "XPlat Code Coverage" --settings coverage.runsettings   # with coverage, as in CI
+dotnet test                                    # all test projects
+
+# one project with coverage, as in CI (report under TestResults/)
+dotnet test --project tests/Gateway.UnitTests --results-directory TestResults/Gateway.UnitTests \
+  -- --coverlet --config-file "$PWD/testconfig.json"
 ```
+
+Tests run on Microsoft.Testing.Platform 2 (`"test": {"runner": ...}` in `global.json`): each test project is its own executable, and options for it follow `--`. Coverage settings are in `testconfig.json`; [ADR-0012](../../docs/adr/0012-ci-quality-and-security-gates.md) explains them.
 
 ## Run locally
 
