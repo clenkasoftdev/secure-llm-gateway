@@ -13,7 +13,7 @@ stages:
   - test
 
 variables:
-  # Coverage gates, a few points below the measured values (96.2% lines, 86.2% branches on 15 Dec 2026):
+  # Coverage gates, a few points below the measured values (96.9% lines, 84.8% branches on 15 Dec 2026):
   # a small change does not break the build, a real drop does. Raise them as coverage grows.
   MIN_LINE_COVERAGE: "90"
   MIN_BRANCH_COVERAGE: "80"
