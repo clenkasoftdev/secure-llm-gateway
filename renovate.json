@@ -1,8 +1,10 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Dependency updates for secure-llm-gateway (ADR-0013). Runs weekly from the scheduled pipeline",
-    "as the bot account clenkasoft-bot; every proposal is an MR that must pass the full pipeline."
+    "Dependency updates for secure-llm-gateway (ADR-0013). Renovate runs daily from the separate project",
+    "clenkasoft/renovate-runner as the bot account clenkasoft-bot. Regular updates are batched to Monday",
+    "mornings; vulnerability fixes (OSV) are proposed at any time. Every proposal is an MR that must pass",
+    "the full pipeline; MRs are rebased only on conflicts, to save CI minutes (rebase in the MR to merge)."
   ],
   "extends": [
     "config:recommended",
@@ -10,6 +12,8 @@
     ":semanticCommitTypeAll(chore)"
   ],
   "timezone": "Europe/Berlin",
+  "schedule": ["* 0-6 * * 1"],
+  "rebaseWhen": "conflicted",
   "labels": ["dependencies"],
   "dependencyDashboard": {
     "enabled": true
