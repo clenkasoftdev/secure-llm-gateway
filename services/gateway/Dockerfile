@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Gateway image: build with the full SDK, run on a chiseled runtime image.
 #
@@ -15,7 +15,7 @@
 # ---------------------------------------------------------------------------------------------
 # Build stage
 # ---------------------------------------------------------------------------------------------
-FROM mcr.microsoft.com/dotnet/sdk:10.0-noble AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0-noble@sha256:8e275ae10c1e25bad09a33afd15ae38a96fb8c7b7183b3a158a35d58e4dd46da AS build
 WORKDIR /src
 
 # No background processes: by default the .NET CLI leaves MSBuild worker nodes and the build
@@ -51,7 +51,7 @@ RUN dotnet publish src/Gateway.Api/Gateway.Api.csproj \
 # ---------------------------------------------------------------------------------------------
 # Runtime stage
 # ---------------------------------------------------------------------------------------------
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:b0d2fb5222beaf8dd6501192a8cafbef42a04fcfcc72602ecd4c4e756aacc2fb AS runtime
 
 LABEL org.opencontainers.image.title="secure-llm-gateway-gateway" \
       org.opencontainers.image.description="Public API of secure-llm-gateway: auth, limits, budgets, guardrails, audit" \
