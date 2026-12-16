@@ -1,0 +1,13 @@
+{
+  "platformOptions": {
+    "Coverlet": {
+      "include": "[Gateway.*]*",
+      "exclude": "[Gateway.*Tests]*",
+      "excludeByAttribute": "ExcludeFromCodeCoverageAttribute",
+      "excludeByFile": "**/obj/**/*.g.cs",
+      "excludeAssembliesWithoutSources": "MissingAll",
+      "skipAutoProps": true,
+      "format": "cobertura"
+    }
+  }
+}

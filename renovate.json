@@ -74,9 +74,9 @@
       "groupName": ".NET 10 servicing"
     },
     {
-      "description": "Test stack moves together (xunit, test SDK, test logger, coverage): partial updates break the runner.",
+      "description": "Test stack moves together (xunit, coverlet.MTP, Microsoft.Testing.Platform): coverlet.MTP requires a minimum platform version, partial updates break the runner.",
       "matchDatasources": ["nuget"],
-      "matchPackageNames": ["xunit.**", "Microsoft.NET.Test.Sdk", "JunitXml.TestLogger", "coverlet.**", "Microsoft.Testing.**"],
+      "matchPackageNames": ["xunit.**", "coverlet.**", "Microsoft.Testing.**"],
       "groupName": ".NET test stack"
     },
     {

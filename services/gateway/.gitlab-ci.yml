@@ -73,14 +73,32 @@ test:
     - dotnet tool restore
     # Release, like the image we will ship. Warnings are errors (Directory.Build.props).
     - dotnet build Gateway.slnx --configuration Release
-    - >
-      dotnet test Gateway.slnx --configuration Release --no-build
-      --results-directory TestResults
-      --logger "junit;LogFilePath=$CI_PROJECT_DIR/services/gateway/TestResults/{assembly}.junit.xml;MethodFormat=Class;FailureBodyFormat=Verbose"
-      --collect "XPlat Code Coverage" --settings coverage.runsettings
+    # Microsoft.Testing.Platform mode of dotnet test (global.json). One run per test project, each with
+    # its own results directory. A single run over the solution would write both projects into one flat
+    # directory, where coverlet's reports differ only by a timestamp: unclear which is which, and a
+    # collision would silently lose one project's coverage.
+    # Both projects always run; the job fails afterwards if either failed.
+    # After "--": options for the test application itself.
+    #   --report-xunit-junit   xunit's built-in JUnit report, for the MR test widget
+    #   --coverlet             coverage with coverlet.MTP
+    #   --config-file          coverlet settings (testconfig.json). The file makes coverlet use exactly
+    #                          these settings and none of its defaults; its default exclusions include
+    #                          GeneratedCodeAttribute, which drops all of Gateway.Infrastructure (ADR-0012).
+    - |
+      failed=0
+      for project in Gateway.UnitTests Gateway.ApiTests; do
+        dotnet test --project "tests/$project" --configuration Release --no-build \
+          --results-directory "TestResults/$project" \
+          -- --report-xunit-junit --report-xunit-junit-filename "$project.junit.xml" \
+             --coverlet --config-file "$PWD/testconfig.json" \
+          || failed=1
+      done
+      if [ "$failed" -ne 0 ]; then echo "Tests failed, see above."; exit 1; fi
+    # One coverage report per test project; merge them into a single Cobertura file for GitLab
+    # and a text summary for the gates below. coverlet.MTP puts a timestamp in the file name.
     - >
       dotnet reportgenerator
-      -reports:"TestResults/**/coverage.cobertura.xml"
+      -reports:"TestResults/*/coverage.cobertura.*.xml"
       -targetdir:coverage
       -reporttypes:"Cobertura;TextSummary"
     - cat coverage/Summary.txt
@@ -95,20 +113,12 @@ test:
       }
       check Line "$MIN_LINE_COVERAGE"
       check Branch "$MIN_BRANCH_COVERAGE"
-    # One coverage report per test project; merge them into a single Cobertura file for GitLab
-    # and a text summary whose "Line coverage" line feeds the badge and the MR widget.
-    - >
-      dotnet reportgenerator
-      -reports:"TestResults/**/coverage.cobertura.xml"
-      -targetdir:coverage
-      -reporttypes:"Cobertura;TextSummary"
-    - cat coverage/Summary.txt
   coverage: '/Line coverage: (\d+(?:\.\d+)?)%/'
   artifacts:
     when: always
     expire_in: 1 week
     reports:
-      junit: services/gateway/TestResults/*.junit.xml
+      junit: services/gateway/TestResults/*/*.junit.xml
       coverage_report:
         coverage_format: cobertura
         path: services/gateway/coverage/Cobertura.xml

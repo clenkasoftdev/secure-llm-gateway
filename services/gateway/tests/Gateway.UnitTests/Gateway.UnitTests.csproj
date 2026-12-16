@@ -5,13 +5,13 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
+  <!-- Microsoft.Testing.Platform 2 (MTP mode of dotnet test, see global.json): the test project runs as
+       its own executable. xunit.v3 brings the platform and the JUnit report, coverlet.MTP the coverage.
+       No Microsoft.NET.Test.Sdk or xunit.runner.visualstudio: both exist only for VSTest. -->
   <ItemGroup>
-    <PackageReference Include="JunitXml.TestLogger" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit.v3" />
-    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
-    <PackageReference Include="coverlet.collector" PrivateAssets="all" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="coverlet.MTP" />
   </ItemGroup>
 
   <ItemGroup>
