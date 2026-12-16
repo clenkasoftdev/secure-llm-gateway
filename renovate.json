@@ -74,6 +74,16 @@
       "description": "Major updates are never grouped and are labelled for a closer look.",
       "matchUpdateTypes": ["major"],
       "addLabels": ["major-update"]
+    },
+    {
+      "description": "The SDK in global.json stays on .NET 10 as well.",
+      "matchDepNames": ["dotnet-sdk"],
+      "allowedVersions": "<11"
+    },
+    {
+      "description": "Python stays on 3.13 everywhere: dev container image, .python-version, CI and the distroless runtime (Debian 13 ships 3.13). A new Python minor is a deliberate change across all of them.",
+      "matchDepNames": ["python"],
+      "allowedVersions": "<3.14"
     }
   ]
 }
