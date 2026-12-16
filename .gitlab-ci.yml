@@ -34,6 +34,7 @@ stages:
   - gate
   - sign
   - release
+  - maintenance
 
 # ---------------------------------------------------------------------------
 # Security scanning (GitLab Free tier)
@@ -375,3 +376,35 @@ release-images:
         crane tag "$repo@$digest" "$CI_COMMIT_TAG"
         echo "Released $repo:$CI_COMMIT_TAG = $digest"
       done
+
+# ---------------------------------------------------------------------------
+# Dependency updates (Renovate, ADR-0013)
+# ---------------------------------------------------------------------------
+# Runs in the weekly scheduled pipeline on main (and on demand: Build → Pipelines → Run pipeline
+# on main). Renovate reads renovate.json, pins and refreshes image digests, and opens one MR per
+# update or group. Each MR runs the full pipeline like any human change, and a person merges it.
+#
+# It acts as the dedicated bot account clenkasoft-bot (Developer on this project only), never
+# as a person: a leaked token reaches this one project, not everything its owner can access.
+renovate:
+  stage: maintenance
+  image:
+    name: ghcr.io/renovatebot/renovate:45     # Renovate updates its own image via MR
+    entrypoint: [""]
+  interruptible: false
+  timeout: 30 minutes
+  needs: []
+  rules:
+    # RENOVATE_TOKEN is a protected variable, so it only exists in pipelines on main.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $RENOVATE_TOKEN && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web")
+  variables:
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    # The config lives in the repository (renovate.json); no onboarding MR.
+    RENOVATE_ONBOARDING: "false"
+    RENOVATE_REQUIRE_CONFIG: required
+    # RENOVATE_GIT_AUTHOR (the bot's name and e-mail) is a project CI/CD variable.
+    LOG_LEVEL: info
+  script:
+    - renovate

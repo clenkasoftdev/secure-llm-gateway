@@ -55,6 +55,15 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - **Release tags promote, they do not rebuild.** A version tag (`vX.Y.Z`) adds the version to the images main built for that commit, after verifying their signature; an image whose signature does not verify cannot become a release. What is released is bit for bit what was tested.
 - **Accepted trade-off: the public transparency log.** Signatures and certificates are recorded in Sigstore's public Rekor log. It contains no code and no image content, but the project path, branch, commit SHA and pipeline ID become public, before the project itself is (v1.0).
 
+### Pins and automated updates (task 5)
+
+- **Renovate keeps every dependency current through MRs**: NuGet (central package versions), Python (`uv.lock`, dev tools, the `hatchling` build backend), base images in both Dockerfiles and all images in the CI files. Each proposal is an MR that runs the full pipeline; a person merges it.
+- **Images are pinned by digest** (`docker:pinDigests`): tag for readability, digest for immutability. Renovate adds the digests and refreshes them weekly, in one grouped MR. Images used by GitLab's own security templates (Semgrep, Gitleaks, Trivy) are GitLab's and stay unpinned.
+- **A dedicated bot account, not a person's token.** On GitLab.com Free there are no project access tokens, and Renovate needs the `api` scope. A separate user `clenkasoft-bot` with Developer rights on this project only holds that token; a leak reaches this project, not everything its owner can access. The token is a masked, protected CI variable, available only to pipelines on `main`.
+- **Supply-chain delay:** a release must be 3 days old before Renovate proposes it (`minimumReleaseAge`); compromised releases are usually withdrawn within hours. Vulnerability fixes found via OSV are proposed regardless.
+- **Guard rails in the config:** .NET packages and images stay below version 11 (lesson from the KeyPerFile finding); the uv build image stays on Python 3.13 to match the distroless runtime; the .NET test stack and the .NET servicing packages are updated as groups, because partial updates break them.
+- **`hatchling` is pinned exactly** in `pyproject.toml`: it runs code in every build, including the image build, and `uv.lock` does not cover build backends.
+
 ## Findings while building
 
 - **Guardrails crashed when started from copied source.** It reads its version from the package metadata (single source: `pyproject.toml`), which only an installed package has. Found by running the image layout locally before the first Docker build; fixed by installing the service as a wheel in the image, not by changing the code.
@@ -75,4 +84,5 @@ Until v0.5.0, CI checked our *code*. What we ship are container images, and they
 - Positive: debugging needs other tools (`docker cp`, ephemeral debug containers), because there is no shell to `exec` into. Accepted on purpose.
 - Negative: the gateway image (185 MB) is larger than hoped; most of it is the ASP.NET runtime.
 - Negative: with `CS_IGNORE_UNFIXED`, known but unfixed CVEs are invisible in the gate; they still appear in the full scanner output and the SBOM.
-- Open (later tasks of this milestone): digest pins for all images, including `moby/buildkit:rootless` and `alpine` (cosign, crane), which are not even version-pinned yet; `hatchling`, the guardrails build backend, is fetched unpinned at build time; several gateway packages are still on their first .NET 10 release (e.g. `JwtBearer` 10.0.0 while the runtime is 10.0.16), to be kept current by automated updates.
+- Negative: the bot token expires (at most one year on GitLab.com) and must be rotated by hand; an expired token stops updates silently except for a failed `renovate` job in the weekly pipeline.
+- Negative: `cosign` and `crane` are installed from Alpine's package repository at job time; their versions follow the pinned Alpine image, not an exact pin of their own.
