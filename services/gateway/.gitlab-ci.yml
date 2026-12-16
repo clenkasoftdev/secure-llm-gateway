@@ -13,7 +13,7 @@ stages:
   - test
 
 variables:
-  # Coverage gates, a few points below the measured values (96.9% lines, 84.8% branches on 15 Dec 2026):
+  # Coverage gates, a few points below the measured values (96.9% lines, 84.8% branches on 16 Dec 2026):
   # a small change does not break the build, a real drop does. Raise them as coverage grows.
   MIN_LINE_COVERAGE: "90"
   MIN_BRANCH_COVERAGE: "80"
@@ -25,8 +25,8 @@ variables:
   # (deterministic paths in PDBs and binaries).
 
 default:
-  # SDK minor pinned; global.json then requires at least 10.0.100.
-  # Digest pinning and automated updates follow with the supply-chain milestone (v0.6.0).
+  # SDK minor pinned and the image pinned by digest; Renovate keeps the digest current (ADR-0013).
+  # global.json then requires at least 10.0.100.
   image: mcr.microsoft.com/dotnet/sdk:10.0@sha256:8e275ae10c1e25bad09a33afd15ae38a96fb8c7b7183b3a158a35d58e4dd46da
   interruptible: true
   timeout: 15 minutes

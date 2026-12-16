@@ -10,6 +10,8 @@ services/gateway/
 ├── global.json                  # pinned SDK feature band
 ├── Directory.Build.props        # net10.0, nullable, warnings as errors, analyzers
 ├── Directory.Packages.props     # central package versions
+├── testconfig.json              # coverage settings (coverlet.MTP)
+├── Dockerfile                   # runtime image (chiseled, non-root)
 ├── src/
 │   ├── Gateway.Core/            # domain: ChatService, outcomes, budgets, audit event — no framework deps
 │   ├── Gateway.Infrastructure/  # guardrails client + resilience, Mock provider, API keys, budgets, audit sink
@@ -19,7 +21,8 @@ services/gateway/
 │   └── Gateway.ApiTests/        # in-memory host: endpoints, both auth schemes, limits, budgets, audit, log privacy
 └── tools/
     ├── new-api-key.cs           # generate an API key + its configuration entry
-    └── dev-key.sh               # one-step local key in user secrets
+    ├── dev-key.sh               # one-step local key in user secrets
+    └── compose-key.sh           # local key as files for docker compose
 ```
 
 Dependencies point inward: `Api → Infrastructure → Core`. `Core` references nothing but the base library.
@@ -77,6 +80,10 @@ dotnet test --project tests/Gateway.UnitTests --results-directory TestResults/Ga
 ```
 
 Tests run on Microsoft.Testing.Platform 2 (`"test": {"runner": ...}` in `global.json`): each test project is its own executable, and options for it follow `--`. Coverage settings are in `testconfig.json`; [ADR-0012](../../docs/adr/0012-ci-quality-and-security-gates.md) explains them.
+
+## Container image
+
+`Dockerfile` builds a multi-stage image: SDK stage for restore and publish, runtime on `aspnet:10.0-noble-chiseled` (no shell, no package manager), numeric user `1654`, read-only root file system. Run it together with guardrails via `compose.yaml` at the repository root (see the [quick start](../../README.md#quick-start)); configuration secrets are read from files in `/run/secrets`. Image hardening, scanning and signing: [ADR-0013](../../docs/adr/0013-container-images-and-supply-chain.md).
 
 ## Run locally
 
