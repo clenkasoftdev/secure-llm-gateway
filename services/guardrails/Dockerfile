@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # Guardrails image: install dependencies with uv, run on distroless Python.
 #
@@ -14,7 +14,7 @@
 # ---------------------------------------------------------------------------------------------
 # Build stage
 # ---------------------------------------------------------------------------------------------
-FROM ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim AS build
+FROM ghcr.io/astral-sh/uv:0.13-python3.13-trixie-slim@sha256:38698d254ca91aa02369aafb0d5eddad6b1a0efae58c9cbd692b2668a7f5ea24 AS build
 
 ENV UV_PYTHON_DOWNLOADS=never \
     UV_NO_PROGRESS=1
@@ -42,7 +42,7 @@ RUN uv pip install --no-deps --target /deps . \
 # Runtime stage
 # ---------------------------------------------------------------------------------------------
 # :nonroot = runs as UID 65532 by default.
-FROM gcr.io/distroless/python3-debian13:nonroot AS runtime
+FROM gcr.io/distroless/python3-debian13:nonroot@sha256:ea9e345788506e3b546f48ac256f461ab4c98bd08360878ae27fb1ec500304f0 AS runtime
 
 LABEL org.opencontainers.image.title="secure-llm-gateway-guardrails" \
       org.opencontainers.image.description="Internal inspection service of secure-llm-gateway: PII redaction, prompt-injection heuristics" \
