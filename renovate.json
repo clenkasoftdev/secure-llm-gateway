@@ -37,7 +37,7 @@
     {
       "description": "Stay on .NET 10 (LTS). Microsoft.Extensions/AspNetCore 11.x in a .NET 10 app mixes framework generations (ADR-0013, KeyPerFile finding). Moving to a new .NET major is a deliberate project, not an automated update.",
       "matchDatasources": ["nuget"],
-      "matchPackageNames": ["Microsoft.AspNetCore.**", "Microsoft.Extensions.**", "System.**"],
+      "matchPackageNames": ["Microsoft.AspNetCore.**", "Microsoft.Extensions.**", "Microsoft.Bcl.**", "System.**"],
       "allowedVersions": "<11"
     },
     {
@@ -63,9 +63,9 @@
       "allowedVersions": "/-python3\\.13-trixie-slim$/"
     },
     {
-      "description": ".NET servicing packages move together, one MR.",
+      "description": ".NET servicing packages move together, one MR. Includes Microsoft.Bcl.*: Microsoft.Bcl.Cryptography is pinned transitively (Directory.Packages.props) and must stay on the runtime's servicing level.",
       "matchDatasources": ["nuget"],
-      "matchPackageNames": ["Microsoft.AspNetCore.**", "Microsoft.Extensions.**"],
+      "matchPackageNames": ["Microsoft.AspNetCore.**", "Microsoft.Extensions.**", "Microsoft.Bcl.**"],
       "groupName": ".NET 10 servicing"
     },
     {
@@ -86,7 +86,7 @@
       "groupName": "container image digests"
     },
     {
-      "description": "Major updates are never grouped and are labelled for a closer look.",
+      "description": "Major updates always come as their own MR, separate from minor and patch updates of the same group, and are labelled for a closer look.",
       "matchUpdateTypes": ["major"],
       "addLabels": ["major-update"]
     }
