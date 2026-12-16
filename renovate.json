@@ -30,6 +30,11 @@
       "minimumReleaseAge": "3 days"
     },
     {
+      "description": "Registries other than Docker Hub (mcr.microsoft.com, ghcr.io, gcr.io) report no release timestamps. With the default (timestamp-required), every digest pin and update for them would wait forever. Where a timestamp exists, the 3-day age still applies.",
+      "matchDatasources": ["docker"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
       "description": "Stay on .NET 10 (LTS). Microsoft.Extensions/AspNetCore 11.x in a .NET 10 app mixes framework generations (ADR-0013, KeyPerFile finding). Moving to a new .NET major is a deliberate project, not an automated update.",
       "matchDatasources": ["nuget"],
       "matchPackageNames": ["Microsoft.AspNetCore.**", "Microsoft.Extensions.**", "System.**"],
@@ -40,6 +45,16 @@
       "matchDatasources": ["docker"],
       "matchPackageNames": ["mcr.microsoft.com/dotnet/**"],
       "allowedVersions": "<11"
+    },
+    {
+      "description": "global.json is a floor (oldest supported SDK), not the SDK in use: that comes from the pinned SDK image and the dev container. Raising it would break every environment with an older patch.",
+      "matchDepNames": ["dotnet-sdk"],
+      "enabled": false
+    },
+    {
+      "description": "Python stays on 3.13 everywhere: dev container image, .python-version, CI and the distroless runtime (Debian 13 ships 3.13). A new Python minor is a deliberate change across all of them.",
+      "matchDepNames": ["python"],
+      "allowedVersions": "<3.14"
     },
     {
       "description": "Keep Python on 3.13 in the uv build image (the runtime image is distroless Debian 13, also Python 3.13).",
@@ -74,16 +89,6 @@
       "description": "Major updates are never grouped and are labelled for a closer look.",
       "matchUpdateTypes": ["major"],
       "addLabels": ["major-update"]
-    },
-    {
-      "description": "The SDK in global.json stays on .NET 10 as well.",
-      "matchDepNames": ["dotnet-sdk"],
-      "allowedVersions": "<11"
-    },
-    {
-      "description": "Python stays on 3.13 everywhere: dev container image, .python-version, CI and the distroless runtime (Debian 13 ships 3.13). A new Python minor is a deliberate change across all of them.",
-      "matchDepNames": ["python"],
-      "allowedVersions": "<3.14"
     }
   ]
 }
