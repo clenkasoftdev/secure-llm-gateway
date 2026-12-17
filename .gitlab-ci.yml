@@ -33,6 +33,7 @@ stages:
   - images
   - gate
   - sign
+  - publish
   - infra
   - release
 
@@ -377,6 +378,74 @@ release-images:
         echo "Released $repo:$CI_COMMIT_TAG = $digest"
       done
 
+
+# ---------------------------------------------------------------------------
+# Publish to Azure Container Registry (ADR-0014)
+# ---------------------------------------------------------------------------
+# Container Apps pulls from our Azure registry with a managed identity. Pulling from GitLab's
+# private registry would need a deploy token stored in Azure: a long-lived credential.
+# Each job verifies the image's signature, then copies it by digest, together with its signature
+# and SBOM attestation, and verifies again at the destination.
+# Login to the Azure registry without a secret: cosign's built-in ACR credential helper exchanges
+# this job's GitLab ID token (AZURE_FEDERATED_TOKEN) for a token of id-slg-deploy (AcrPush).
+# AZURE_CLIENT_ID and AZURE_TENANT_ID are the protected CI variables from the bootstrap; the helper
+# reads exactly these names.
+.publish-image:
+  extends: .cosign
+  stage: publish
+  id_tokens:
+    AZURE_ID_TOKEN:
+      aud: api://AzureADTokenExchange
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+  script:
+    - test -n "$IMAGE_DIGEST" || { echo "No IMAGE_DIGEST from the build job"; exit 1; }
+    - test -n "$AZURE_REGISTRY" || { echo "CI variable AZURE_REGISTRY is not set (see infra/README.md)"; exit 1; }
+    - source="$CI_REGISTRY_IMAGE/$SERVICE@$IMAGE_DIGEST"
+    - target="$AZURE_REGISTRY/$SERVICE"
+    # Only an image signed on main leaves GitLab.
+    - >
+      cosign verify "$source"
+      --certificate-identity "$SIGNER_IDENTITY"
+      --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
+    - export AZURE_FEDERATED_TOKEN="$AZURE_ID_TOKEN"
+    # Tagged with the commit for people; everything else refers to the digest, which stays the same.
+    - cosign copy --force "$source" "$target:$CI_COMMIT_SHA"
+    # Proof that signature and SBOM arrived with the image: verify in Azure as a consumer would.
+    - >
+      cosign verify "$target@$IMAGE_DIGEST"
+      --certificate-identity "$SIGNER_IDENTITY"
+      --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
+    - >
+      cosign verify-attestation "$target@$IMAGE_DIGEST" --type cyclonedx
+      --certificate-identity "$SIGNER_IDENTITY"
+      --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
+    - unset AZURE_FEDERATED_TOKEN
+    # For Terraform (later jobs): the image by digest, under a name per service, so jobs that need
+    # both images get two distinct variables. TF_VAR_ prefix: Terraform reads it as a variable.
+    - echo "TF_VAR_${SERVICE}_image=$target@$IMAGE_DIGEST" > publish.env
+    - echo "Published $target@$IMAGE_DIGEST"
+  artifacts:
+    reports:
+      dotenv: publish.env
+
+publish-gateway-image:
+  extends: .publish-image
+  variables:
+    SERVICE: gateway
+  needs:
+    - job: build-gateway-image          # IMAGE_DIGEST
+    - job: sign-gateway-image           # signed and verified on main
+      artifacts: false
+
+publish-guardrails-image:
+  extends: .publish-image
+  variables:
+    SERVICE: guardrails
+  needs:
+    - job: build-guardrails-image
+    - job: sign-guardrails-image
+      artifacts: false
 
 # ---------------------------------------------------------------------------
 # Infrastructure: Terraform for Azure (ADR-0014)

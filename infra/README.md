@@ -71,6 +71,12 @@ The script is idempotent; running it again changes nothing that already exists. 
 | `AZURE_CLIENT_ID` | client ID of `id-slg-deploy` |
 | `TF_STATE_ACCOUNT` | storage account holding the Terraform state |
 
+After the first `infra-apply`, one more, from its output `registry_login_server` (same settings):
+
+| Variable | Meaning |
+|---|---|
+| `AZURE_REGISTRY` | login server of the Azure container registry, e.g. `crslg1234abcd.azurecr.io` |
+
 ### What it creates
 
 - **Resource providers** registered on the subscription (`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.KeyVault`, `Microsoft.Network`, …): the deploy identity has no subscription-wide rights to do that itself.
@@ -84,6 +90,7 @@ The script is idempotent; running it again changes nothing that already exists. 
 | Job | When | Azure access | What it does |
 |---|---|---|---|
 | `infra-check` | merge requests that touch `infra/` or the CI file, and `main` | none | `terraform fmt -check`, `init -backend=false`, `validate` |
+| `publish-*-image` | every `main` pipeline, after signing | `id-slg-deploy` via OIDC (`AcrPush`) | verifies the signature, copies image, signature and SBOM attestation by digest to ACR, verifies there again |
 | `infra-plan` | every `main` pipeline | `id-slg-deploy` via OIDC | plan against the real state; saved as an artifact (Developer access only, 1 day) |
 | `infra-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan; needs the security gate to have passed |
 | `infra-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes everything Terraform manages; refuses unless started with the variable `CONFIRM_DESTROY=destroy` |
