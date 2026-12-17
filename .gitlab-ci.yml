@@ -386,10 +386,9 @@ release-images:
 # private registry would need a deploy token stored in Azure: a long-lived credential.
 # Each job verifies the image's signature, then copies it by digest, together with its signature
 # and SBOM attestation, and verifies again at the destination.
-# Login to the Azure registry without a secret: cosign's built-in ACR credential helper exchanges
-# this job's GitLab ID token (AZURE_FEDERATED_TOKEN) for a token of id-slg-deploy (AcrPush).
-# AZURE_CLIENT_ID and AZURE_TENANT_ID are the protected CI variables from the bootstrap; the helper
-# reads exactly these names.
+# Login to the Azure registry without a secret: ci/scripts/acr_login.sh exchanges this job's GitLab
+# ID token for a registry token of id-slg-deploy (AcrPush). cosign's built-in ACR helper was tried
+# first; the cosign from Alpine's packages (2.4.x) does not log in with a federated token (ADR-0014).
 .publish-image:
   extends: .cosign
   stage: publish
@@ -408,7 +407,8 @@ release-images:
       cosign verify "$source"
       --certificate-identity "$SIGNER_IDENTITY"
       --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
-    - export AZURE_FEDERATED_TOKEN="$AZURE_ID_TOKEN"
+    - apk add --no-cache curl jq
+    - sh ci/scripts/acr_login.sh
     # Tagged with the commit for people; everything else refers to the digest, which stays the same.
     - cosign copy --force "$source" "$target:$CI_COMMIT_SHA"
     # Proof that signature and SBOM arrived with the image: verify in Azure as a consumer would.
@@ -420,7 +420,6 @@ release-images:
       cosign verify-attestation "$target@$IMAGE_DIGEST" --type cyclonedx
       --certificate-identity "$SIGNER_IDENTITY"
       --certificate-oidc-issuer "$CI_SERVER_URL" > /dev/null
-    - unset AZURE_FEDERATED_TOKEN
     # For Terraform (later jobs): the image by digest, under a name per service, so jobs that need
     # both images get two distinct variables. TF_VAR_ prefix: Terraform reads it as a variable.
     - echo "TF_VAR_${SERVICE}_image=$target@$IMAGE_DIGEST" > publish.env
