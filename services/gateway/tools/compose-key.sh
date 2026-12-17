@@ -7,7 +7,8 @@
 #
 # Writes one file per configuration key to .secrets/gateway/ (git-ignored). compose mounts that
 # folder read-only at /run/secrets, where the gateway reads every file as a configuration value
-# (file name = key with "__" as separator, content = value). Nothing goes into environment
+# (file name = key with "--" as separator, content = value; the same names Key Vault uses in Azure,
+# see src/Gateway.Api/Configuration/MountedSecrets.cs). Nothing goes into environment
 # variables, which `docker inspect` would show to anyone with access to Docker.
 #
 # Every run creates a NEW pepper and key; restart the gateway afterwards. $KEY is printed only as
@@ -29,10 +30,10 @@ hash="$(printf '%s' "$secret" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$
 rm -rf "$dir"
 mkdir -p "$dir"
 write() { printf '%s' "$2" > "$dir/$1"; }   # no trailing newline: the content is the value
-write Authentication__ApiKeys__Pepper "$pepper"
-write Authentication__ApiKeys__Keys__0__KeyId "$key_id"
-write Authentication__ApiKeys__Keys__0__ClientId "$client_id"
-write Authentication__ApiKeys__Keys__0__SecretHash "$hash"
+write authentication--apikeys--pepper "$pepper"
+write authentication--apikeys--keys--0--keyid "$key_id"
+write authentication--apikeys--keys--0--clientid "$client_id"
+write authentication--apikeys--keys--0--secrethash "$hash"
 
 # The gateway runs as UID 1654 inside the container. Which UID that is on this machine depends
 # on how Docker maps users: rootless Docker maps container UID n to <your subuid base> + n - 1,

@@ -6,15 +6,16 @@ using Gateway.Infrastructure;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Gateway.Api.Authentication;
 using Gateway.Api.RateLimiting;
+using Gateway.Api.Configuration;
+using Gateway.Api.Networking;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Secrets mounted as files (compose: .secrets/gateway; later Container Apps / Kubernetes secret
-// volumes). Each file is one value: file name = configuration key with "__" as separator,
-// content = value. Files instead of environment variables because `docker inspect` and process
-// listings show environment variables. Optional: outside containers the folder does not exist,
-// and user secrets are used instead. Added last, so mounted secrets win over everything else.
-builder.Configuration.AddKeyPerFile("/run/secrets", optional: true);
+// Secrets mounted as files in /run/secrets (compose: .secrets/gateway; Azure: Key Vault references).
+// File name = configuration key with "--" as separator, content = value (see MountedSecrets).
+// Files instead of environment variables because `docker inspect`, process listings and crash
+// dumps show environment variables. Added last, so mounted secrets win over everything else.
+builder.Configuration.AddMountedSecrets();
 
 builder.WebHost.ConfigureKestrel(kestrel =>
 {
@@ -44,9 +45,13 @@ builder.Services.AddScoped<ChatService>();
 
 builder.Services.AddGatewayAuthentication(builder.Configuration);
 builder.Services.AddGatewayRateLimiting(builder.Configuration);
+builder.Services.AddGatewayForwardedHeaders();
 
 var app = builder.Build();
 
+// First: everything after it, including the per-IP rate limit and the logs, sees the client's
+// address instead of the proxy's (only from trusted proxies, see ForwardedHeadersSetup).
+app.UseForwardedHeaders();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 // Order matters: authenticate first (so the limiter knows the client), then rate-limit, then authorize.
