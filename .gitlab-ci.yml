@@ -19,8 +19,8 @@ workflow:
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG
-    # Weekly scheduled run on main: new CVEs are published without any code change,
-    # so the dependency audit must also run when nobody pushes.
+    # Scheduled pipelines are allowed, but none is configured since v0.6.0: Renovate's
+    # vulnerability alerts cover new CVEs (ADR-0013).
     - if: $CI_PIPELINE_SOURCE == "schedule"
   # A new push to an MR cancels the still-running pipeline for the old commit
   # (only jobs marked interruptible — all of ours are).
@@ -33,6 +33,7 @@ stages:
   - images
   - gate
   - sign
+  - infra
   - release
 
 # ---------------------------------------------------------------------------
@@ -375,3 +376,121 @@ release-images:
         crane tag "$repo@$digest" "$CI_COMMIT_TAG"
         echo "Released $repo:$CI_COMMIT_TAG = $digest"
       done
+
+
+# ---------------------------------------------------------------------------
+# Infrastructure: Terraform for Azure (ADR-0014)
+# ---------------------------------------------------------------------------
+# Merge requests check the Terraform code WITHOUT any Azure access. Only pipelines on main get
+# an Azure token: the managed identity id-slg-deploy trusts exactly the subject
+# project_id:<id>:ref_type:branch:ref:main (infra/bootstrap/bootstrap.sh).
+#   infra-check    MR (if infra/ or this file changed) and main: fmt, init without backend, validate
+#   infra-plan     main: plan against the real state, saved as an artifact
+#   infra-apply    main, manual: applies exactly that saved plan
+#   infra-destroy  main, manual, needs CONFIRM_DESTROY=destroy: removes what Terraform manages
+.terraform:
+  image:
+    name: hashicorp/terraform:1.17.3
+    entrypoint: [""]                  # the image's entrypoint is terraform itself
+  timeout: 20 minutes
+  variables:
+    TF_IN_AUTOMATION: "true"          # shorter output, no "run terraform apply" hints
+    TF_INPUT: "false"                 # never wait for input
+    CHECKPOINT_DISABLE: "1"           # no version check call to HashiCorp
+    TF_PLUGIN_CACHE_DIR: $CI_PROJECT_DIR/.terraform-plugins
+  cache:
+    key:
+      prefix: terraform
+      files:
+        - infra/.terraform.lock.hcl
+    paths:
+      - .terraform-plugins
+  before_script:
+    - mkdir -p "$TF_PLUGIN_CACHE_DIR"
+    - cd infra
+
+# Azure login without a secret: GitLab issues a short-lived ID token for this job, Entra ID
+# exchanges it for a token of id-slg-deploy. The IDs come from protected CI variables, which
+# only pipelines on main receive.
+.azure-oidc:
+  id_tokens:
+    AZURE_ID_TOKEN:
+      aud: api://AzureADTokenExchange
+  # Never cancelled halfway: an interrupted plan or apply could leave the state locked.
+  interruptible: false
+  # One Terraform job against Azure at a time, across all pipelines.
+  resource_group: azure-prod
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+
+.terraform-init-azure: &terraform-init-azure
+  - export ARM_USE_OIDC=true ARM_OIDC_TOKEN="$AZURE_ID_TOKEN"
+  - export ARM_CLIENT_ID="$AZURE_CLIENT_ID" ARM_TENANT_ID="$AZURE_TENANT_ID" ARM_SUBSCRIPTION_ID="$AZURE_SUBSCRIPTION_ID"
+  # -lockfile=readonly: provider versions and hashes exactly as committed, nothing newer.
+  - terraform init -lockfile=readonly -backend-config="storage_account_name=$TF_STATE_ACCOUNT"
+
+infra-check:
+  extends: .terraform
+  stage: scan
+  interruptible: true
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - infra/**/*
+        - .gitlab-ci.yml
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - terraform fmt -check -diff -recursive
+    - terraform init -backend=false -lockfile=readonly
+    - terraform validate
+
+infra-plan:
+  extends: [.terraform, .azure-oidc]
+  stage: infra
+  needs:
+    - job: infra-check
+  script:
+    - *terraform-init-azure
+    - terraform plan -lock-timeout=5m -out=tfplan
+  artifacts:
+    # The plan file holds resource attributes as Terraform will write them. Only project members
+    # with at least Developer access can download it, also once the project is public.
+    access: developer
+    expire_in: 1 day
+    paths:
+      - infra/tfplan
+
+infra-apply:
+  extends: [.terraform, .azure-oidc]
+  stage: infra
+  needs:
+    - job: infra-plan               # its saved plan
+    - job: security-gate            # nothing reaches Azure past a failed gate
+      artifacts: false
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+      when: manual                  # the approval: read the plan in infra-plan's log, then start this
+  script:
+    - *terraform-init-azure
+    # A saved plan applies without a prompt, and Terraform refuses it if the state changed since.
+    - terraform apply -lock-timeout=5m tfplan
+
+infra-destroy:
+  extends: [.terraform, .azure-oidc]
+  stage: infra
+  needs:
+    - job: infra-check
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+      when: manual
+  script:
+    # A second, deliberate step: run the job with the variable CONFIRM_DESTROY=destroy.
+    - |
+      if [ "${CONFIRM_DESTROY:-}" != "destroy" ]; then
+        echo "Refusing to destroy: run this job with the variable CONFIRM_DESTROY=destroy."
+        exit 1
+      fi
+    - *terraform-init-azure
+    - terraform destroy -auto-approve -lock-timeout=5m
+
