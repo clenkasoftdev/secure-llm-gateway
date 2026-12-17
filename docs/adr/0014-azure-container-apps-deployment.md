@@ -42,15 +42,22 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - Versioning and 30 days of soft delete; a `CanNotDelete` lock on its resource group.
 - The state holds no secret values: secrets are set directly in Key Vault (see below), Terraform only creates the vault and its access.
 
+### Base infrastructure (task 2)
+
+- **Network:** one VNet, a subnet delegated to Container Apps (workload profile environment, Consumption plan) without implicit internet access, and a network security group. Outbound it allows exactly the service tags Microsoft documents as required (Microsoft's registries and their dependency, Entra ID, Azure Monitor, Azure Container Registry, `Storage.WestEurope` for the registry's layers) plus Key Vault, and denies everything else to the internet. Honest limit: a service tag covers the whole service, so `Storage.WestEurope` includes storage accounts of others; the NSG rules out the open internet, it is not a complete exfiltration barrier. That would take private endpoints (registry Premium tier) and a firewall.
+- **Key Vault:** RBAC only; soft delete with 90 days' retention; **purge protection off**, because with it a destroyed vault could neither be purged nor re-created for 90 days, which would break the destroy/apply cycle used to save costs (production: on). After a destroy, the next apply recovers the vault with its secrets.
+- **Every vault access is logged** (diagnostic setting, category group `audit`, into Log Analytics): the counterpart to the accepted risk that whoever can deploy could read the secrets.
+- **Log Analytics with Entra ID only** (`local_authentication_enabled = false`): its shared keys cannot be used. The environment therefore sends logs through Azure Monitor and a diagnostic setting instead of the shared key. 30 days' retention and a daily ingestion cap (0.5 GB) keep the cost bounded; when the cap is reached, logging pauses until the next day.
+- **Registry Basic**, admin account off (and denied by policy); Basic has no anonymous pull.
+- **Pipeline:** `infra-check` in merge requests without any Azure access; on `main` an automatic `plan` with the saved plan as an artifact (Developer access only), a manual `apply` of exactly that plan after the security gate, and a manual `destroy` that needs a confirmation variable. All Azure jobs are serialized (GitLab `resource_group`) and never cancelled midway.
+- **Terraform 1.17, azurerm 5.x** with the lock file committed and `init -lockfile=readonly` in CI: provider version and package hashes are exactly as reviewed. azurerm 5 no longer registers resource providers by default, which matches the bootstrap doing it. Terraform rather than OpenTofu: the common choice in Azure projects.
+
 ### Planned for the following tasks
 
 - **Images through Azure Container Registry.** The pipeline verifies the cosign signature and copies the image by digest, signature included, into ACR; the apps pull with `id-slg-runtime` (`AcrPull`). Pulling directly from GitLab's private registry would need a deploy token stored in Azure: a long-lived credential.
 - **Secrets from Key Vault as files.** Container Apps references Key Vault secrets with the runtime identity and mounts them as files; the gateway reads them with key-per-file configuration exactly as under `docker compose`. Unversioned references pick up a new version within 30 minutes, so the pepper can be rotated without a deployment. Secret names must be checked against Container Apps' naming rules; if `__` is not allowed, the gateway gets a different key delimiter.
-- **Egress restricted by a network security group.** Outbound only to what the platform needs (Microsoft's registries, Entra ID, Azure Monitor, our registry and its storage, Key Vault); everything else to the internet is denied. With the Mock provider neither app needs the internet, so in Azure the gateway has no route out either. Azure OpenAI can later be reached through a private endpoint without opening the internet.
-- **Manual approval.** `plan` runs automatically on `main` and is shown in the job log; `apply` is a manual job that applies exactly that saved plan. GitLab's environment approvals (ADR-0008) are a Premium feature. A manual `destroy` job removes everything Terraform manages.
 - **Real client addresses.** The gateway trusts the forwarded headers of the Container Apps ingress, so the per-IP rate limit for unauthenticated requests sees the client, not the ingress.
-- **Checks without Azure access in merge requests:** `terraform fmt -check`, `validate`, a provider lock file with hashes, and GitLab's IaC scanning evaluated by the security gate.
-- **Terraform** rather than OpenTofu: the common choice in Azure projects; the CI image is pinned by digest and kept current by Renovate.
+- **IaC scanning** of the Terraform code (GitLab's KICS-based scanner, available on Free), evaluated by the security gate.
 
 ## Alternatives considered
 

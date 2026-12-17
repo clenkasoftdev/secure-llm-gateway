@@ -32,6 +32,10 @@ dist/
 *.tfstate
 *.tfstate.*
 *.tfplan
+# Terraform: provider downloads and saved plans stay local (the lock file is committed)
+infra/.terraform/
+infra/tfplan
+.terraform-plugins/
 crash.log
 # lock file IS committed: .terraform.lock.hcl
 

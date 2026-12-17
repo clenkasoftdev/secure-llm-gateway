@@ -4,9 +4,18 @@ Terraform for the Azure deployment of both services ([ADR-0014](../docs/adr/0014
 
 ```
 infra/
-└── bootstrap/
-    ├── gitlab-oidc-subject.sh   # once: GitLab ID tokens with an immutable subject
-    └── bootstrap.sh             # once: Azure setup by a subscription Owner
+├── bootstrap/
+│   ├── gitlab-oidc-subject.sh   # once: GitLab ID tokens with an immutable subject
+│   └── bootstrap.sh             # once: Azure setup by a subscription Owner
+├── versions.tf, providers.tf    # Terraform and azurerm versions, state backend, provider settings
+├── main.tf, variables.tf        # lookups of what the bootstrap created, names, inputs
+├── network.tf                   # VNet, delegated subnet, NSG with the outbound allow list
+├── registry.tf                  # Azure Container Registry (Basic)
+├── keyvault.tf                  # Key Vault (RBAC) and its audit log
+├── monitoring.tf                # Log Analytics workspace
+├── environment.tf               # Container Apps environment and its logs
+├── outputs.tf
+└── .terraform.lock.hcl          # exact provider version and hashes
 ```
 
 ## What lives where
@@ -69,6 +78,32 @@ The script is idempotent; running it again changes nothing that already exists. 
 - **`id-slg-deploy`** with one federated credential: issuer `https://gitlab.com`, subject `project_id:<id>:ref_type:branch:ref:main`, audience `api://AzureADTokenExchange`. Only pipelines on `main` of this project can use it; merge request pipelines never get an Azure token.
 - **`id-slg-runtime`** for the apps, the role assignments and the policy assignments listed above.
 - **A `CanNotDelete` lock** on `rg-slg-tfstate`.
+
+## Pipeline
+
+| Job | When | Azure access | What it does |
+|---|---|---|---|
+| `infra-check` | merge requests that touch `infra/` or the CI file, and `main` | none | `terraform fmt -check`, `init -backend=false`, `validate` |
+| `infra-plan` | every `main` pipeline | `id-slg-deploy` via OIDC | plan against the real state; saved as an artifact (Developer access only, 1 day) |
+| `infra-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan; needs the security gate to have passed |
+| `infra-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes everything Terraform manages; refuses unless started with the variable `CONFIRM_DESTROY=destroy` |
+
+The approval is the manual start of `infra-apply`: read the plan in the log of `infra-plan` first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.
+
+After `infra-destroy`, Key Vault and the Log Analytics workspace are soft-deleted, not purged: the next apply recovers the vault with its secrets.
+
+## Working locally
+
+No Terraform installation needed; Docker in WSL runs the same version as CI:
+
+```bash
+tf() { docker run --rm -v "$PWD/infra":/w -w /w -e CHECKPOINT_DISABLE=1 hashicorp/terraform:1.17.3 "$@"; }
+tf providers lock -platform=linux_amd64   # after a provider version change: refresh .terraform.lock.hcl
+tf fmt -recursive                          # format
+tf init -backend=false && tf validate      # what infra-check runs
+```
+
+Plans and applies only run in the pipeline: locally you have no access to the state, on purpose.
 
 ## Changing or removing the bootstrap
 
