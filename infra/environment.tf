@@ -27,11 +27,12 @@ resource "azurerm_container_app_environment" "main" {
 }
 
 resource "azurerm_monitor_diagnostic_setting" "environment" {
-  name                           = "logs-to-log-analytics"
-  target_resource_id             = azurerm_container_app_environment.main.id
-  log_analytics_workspace_id     = azurerm_log_analytics_workspace.main.id
-  log_analytics_destination_type = "Dedicated"
+  name                       = "logs-to-log-analytics"
+  target_resource_id         = azurerm_container_app_environment.main.id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
 
+  # No log_analytics_destination_type: Azure does not keep "Dedicated" for this resource type,
+  # so Terraform would report a change on every plan. The logs land in the default tables.
   enabled_log {
     category_group = "allLogs"
   }

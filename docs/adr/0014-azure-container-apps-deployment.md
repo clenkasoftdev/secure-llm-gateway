@@ -45,7 +45,7 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 ### Base infrastructure (task 2)
 
 - **Network:** one VNet, a subnet delegated to Container Apps (workload profile environment, Consumption plan) without implicit internet access, and a network security group. Outbound it allows exactly the service tags Microsoft documents as required (Microsoft's registries and their dependency, Entra ID, Azure Monitor, Azure Container Registry, `Storage.WestEurope` for the registry's layers) plus Key Vault, and denies everything else to the internet. Honest limit: a service tag covers the whole service, so `Storage.WestEurope` includes storage accounts of others; the NSG rules out the open internet, it is not a complete exfiltration barrier. That would take private endpoints (registry Premium tier) and a firewall.
-- **Key Vault:** RBAC only; soft delete with 90 days' retention; **purge protection off**, because with it a destroyed vault could neither be purged nor re-created for 90 days, which would break the destroy/apply cycle used to save costs (production: on). After a destroy, the next apply recovers the vault with its secrets.
+- **Key Vault:** RBAC only; soft delete with 90 days' retention. Purge protection was left off here, on a wrong assumption; corrected in task 3b.
 - **Every vault access is logged** (diagnostic setting, category group `audit`, into Log Analytics): the counterpart to the accepted risk that whoever can deploy could read the secrets.
 - **Log Analytics with Entra ID only** (`local_authentication_enabled = false`): its shared keys cannot be used. The environment therefore sends logs through Azure Monitor and a diagnostic setting instead of the shared key. 30 days' retention and a daily ingestion cap (0.5 GB) keep the cost bounded; when the cap is reached, logging pauses until the next day.
 - **Registry Basic**, admin account off (and denied by policy); Basic has no anonymous pull.
@@ -57,9 +57,28 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - **Secret files use `--` as section separator** (`authentication--apikeys--pepper`). Container Apps allows only lowercase letters, digits and dashes in secret names, and mounts each secret as a file of that name; azurerm cannot map secrets to other file names, and mounting single files with `sub_path` would, as in Kubernetes, stop updates from reaching them. `--` is also the convention of .NET's Key Vault configuration provider. One convention everywhere: compose (`compose-key.sh`), Key Vault and Container Apps. Considered: secrets as environment variables (`secretRef`), which allow `__`, but are inherited by child processes and end up in crash dumps; reading Key Vault from the app, which would tie the app to Azure (and the home lab runs Kubernetes).
 - **Forwarded headers from trusted networks only.** The gateway takes the client address from `X-Forwarded-For` only if the connection comes from a configured network (Azure: the apps subnet), and only the last entry, the one the proxy added. Without configuration no proxy is trusted. Trusting every sender would let anyone choose their address and slip past the per-IP limit.
 
+### Registry and Key Vault hardening (task 3b)
+
+- **Signed images into ACR, signature included.** On `main`, after signing, `publish-<service>-image` verifies the image's signature in GitLab's registry, copies image, signature and SBOM attestation by digest with `cosign copy`, and verifies both again in ACR. The login needs no secret and no Azure CLI: cosign's built-in ACR credential helper exchanges the job's GitLab ID token (`AZURE_FEDERATED_TOKEN`) for a token of `id-slg-deploy`. Considered: a hand-written token exchange against ACR's `/oauth2/exchange` endpoint (documented, but own authentication code), and the Azure CLI image (large, and cosign would have to be added). Each job hands its digest on as `TF_VAR_<service>_image`, so later jobs get both images under distinct names.
+- **Key Vault firewall:** `default_action = Deny`, no bypass for "trusted Azure services", only the apps subnet admitted through a service endpoint (free). Container Apps fetches Key Vault references through the environment's network (Microsoft's documentation requires the `AzureKeyVault` service tag on an egress firewall for this), so the apps keep working; Terraform and the pipeline use only Azure Resource Manager, which the firewall does not affect. Setting a secret needs a temporary IP rule (task 3c).
+- **Purge protection on.** Correction of task 2, which left it off on the assumption that it would block the destroy/apply cycle. It does not: the next apply *recovers* the soft-deleted vault, which purge protection allows; it only rules out deleting the vault and its secrets for good within 90 days. It cannot be switched off again, which is the point.
+- **Open point, to test on the first deliberate destroy/apply cycle:** deleted vaults live at subscription scope (`…/locations/westeurope/deletedVaults/…`), where the deploy identity has no rights. If the next apply cannot recover the vault for that reason, the Owner runs `az keyvault recover --name <vault>` once before it; a custom role with only that permission is the alternative.
+
+### Audit findings (Microsoft Cloud Security Benchmark)
+
+Defender for Cloud's default initiative (`SecurityCenterBuiltIn`, audit only) reported six findings after task 2. Each is fixed or deliberately accepted:
+
+| Finding | Decision | Reason |
+|---|---|---|
+| Key Vault: purge protection | **fixed** (task 3b) | see above; free |
+| Key Vault: firewall | **fixed** (task 3b) | subnet-only access via service endpoint; free |
+| Key Vault: private endpoint | accepted | about 7 €/month plus a private DNS zone; with firewall and service endpoint the remaining gain is small |
+| Virtual network: DDoS Network Protection | accepted | about 3,000 $/month; Azure's always-on infrastructure protection covers the public endpoint |
+| Container registry: vulnerability assessment (Defender for Containers) | accepted | paid; every image is scanned (Trivy) before it is signed, and only signed images reach the registry. Gap: no re-scan without a rebuild (ADR-0013) |
+| Container registry: private link | accepted | needs the Premium tier (about 50 $ instead of 5 $/month); named above as the step towards a complete egress barrier |
+
 ### Planned for the following tasks
 
-- **Images through Azure Container Registry.** The pipeline verifies the cosign signature and copies the image by digest, signature included, into ACR; the apps pull with `id-slg-runtime` (`AcrPull`). Pulling directly from GitLab's private registry would need a deploy token stored in Azure: a long-lived credential.
 - **Secrets from Key Vault as files.** Container Apps references Key Vault secrets with the runtime identity and mounts them as files; the gateway reads them with key-per-file configuration exactly as under `docker compose`. Unversioned references pick up a new version within 30 minutes and the file changes; the gateway reads the pepper at startup, so a rotation is: new version in Key Vault, then restart the revision. A pepper rotation invalidates all API keys anyway (ADR-0011) and is a planned step. Secret names follow Container Apps' naming rules (task 3a).
 - **IaC scanning** of the Terraform code (GitLab's KICS-based scanner, available on Free), evaluated by the security gate.
 

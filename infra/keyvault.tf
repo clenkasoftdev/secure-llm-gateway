@@ -12,11 +12,23 @@ resource "azurerm_key_vault" "main" {
   # assignments, which only the bootstrap makes. Runtime identity: Key Vault Secrets User.
   rbac_authorization_enabled = true
 
-  # Soft delete keeps a deleted vault and its secrets recoverable for 90 days. Purge protection
-  # stays off: with it, a destroyed vault could not be purged or re-created under its name for
-  # 90 days, which would block the destroy/apply cycle used to save costs.
+  # Soft delete keeps a deleted vault and its secrets for 90 days; purge protection guarantees it:
+  # nobody, not even an Owner, can delete them for good before that. A destroyed vault is
+  # recovered, secrets included, by the next apply (provider setting in providers.tf), so the
+  # destroy/apply cycle keeps working. Cannot be switched off again once on.
   soft_delete_retention_days = 90
-  purge_protection_enabled   = false
+  purge_protection_enabled   = true
+
+  # Firewall: only the apps subnet (service endpoint, network.tf) reaches the secrets. Terraform and
+  # the pipeline only use Azure Resource Manager, which the firewall does not affect. No bypass for
+  # "trusted Azure services": nothing here needs it. To set a secret, infra/tools/azure-key.sh adds
+  # your current IP for the duration of the script and removes it again.
+  network_acls {
+    default_action             = "Deny"
+    bypass                     = "None"
+    virtual_network_subnet_ids = [azurerm_subnet.apps.id]
+    ip_rules                   = []
+  }
 
   tags = local.tags
 }

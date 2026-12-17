@@ -29,6 +29,13 @@ resource "azurerm_subnet" "apps" {
   # No implicit internet access for the subnet; the environment brings its own outbound path,
   # which the NSG below restricts.
   default_outbound_access_enabled = false
+
+  # Key Vault sees requests from this subnet as coming from the subnet (not from a public IP), so
+  # its firewall can admit exactly this subnet (keyvault.tf). Free; Container Apps fetches Key
+  # Vault references through the environment's network.
+  service_endpoint {
+    service = "Microsoft.KeyVault"
+  }
 }
 
 # Outbound allow list: exactly what Microsoft documents as required for a workload profile
