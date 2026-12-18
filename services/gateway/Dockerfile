@@ -51,6 +51,9 @@ RUN dotnet publish src/Gateway.Api/Gateway.Api.csproj \
 # ---------------------------------------------------------------------------------------------
 # Runtime stage
 # ---------------------------------------------------------------------------------------------
+# No HEALTHCHECK: there is no shell or HTTP client in the image to run one; the platform probes
+# /healthz from outside (see below).
+# kics-scan ignore-line
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:b0d2fb5222beaf8dd6501192a8cafbef42a04fcfcc72602ecd4c4e756aacc2fb AS runtime
 
 LABEL org.opencontainers.image.title="secure-llm-gateway-gateway" \

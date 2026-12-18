@@ -110,6 +110,17 @@ Defender for Cloud's default initiative (`SecurityCenterBuiltIn`, audit only) re
 | Container registry: vulnerability assessment (Defender for Containers) | accepted | paid; every image is scanned (Trivy) before it is signed, and only signed images reach the registry. Gap: no re-scan without a rebuild (ADR-0013) |
 | Container registry: private link | accepted | needs the Premium tier (about 50 $ instead of 5 $/month); named above as the step towards a complete egress barrier |
 
+IaC scanning (task 4) reported 28 findings, none at or above High: 2 Medium and 3 Info distinct issues once repeated lines are counted once. All are accepted and marked in the code with a `kics-scan ignore-line` comment and the reason directly above it, so that the report is empty and any new finding stands out:
+
+| Finding (KICS) | Where | Reason |
+|---|---|---|
+| Virtual Network with DDoS Protection Plan disabled | `infra/network.tf` | the same decision as the Defender finding above (cost) |
+| Healthcheck Not Set | `compose.yaml`, guardrails | the image defines a `HEALTHCHECK`, which compose uses; KICS only reads the compose file |
+| Healthcheck Not Set | `compose.yaml`, gateway | the chiseled image has no shell or HTTP client to run a check; Container Apps probes `/healthz` from outside |
+| Healthcheck Instruction Missing | `services/gateway/Dockerfile` | the same reason, in the image itself |
+| Pip install Keeping Cached Packages | `services/guardrails/Dockerfile` | build stage only: the runtime image receives nothing but `/deps`, so no cache can reach it |
+| Apt Get Install Pin Version Not Defined (20 packages), Healthcheck Instruction Missing | `.devcontainer/Dockerfile` | development environment, never deployed; the base image is pinned by digest, and pinning each Debian package would break rebuilds whenever the archive moves on |
+
 ## Alternatives considered
 
 - **App registration with a client secret in CI variables** — the long-lived credential ADR-0008 rules out.

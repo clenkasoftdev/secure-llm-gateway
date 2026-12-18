@@ -26,6 +26,8 @@ COPY pyproject.toml uv.lock ./
 # hashes. --target installs into a plain directory instead of a virtual environment: a venv
 # links to the interpreter that created it, and that interpreter does not exist in the
 # runtime image.
+# Build stage only: the runtime image receives nothing but /deps, so no package cache reaches it.
+# kics-scan ignore-line
 RUN uv export --quiet --locked --no-dev --no-emit-project --format requirements-txt --output-file requirements.txt \
  && uv pip install --no-deps --require-hashes --requirement requirements.txt --target /deps
 
@@ -35,6 +37,8 @@ RUN uv export --quiet --locked --no-dev --no-emit-project --format requirements-
 COPY README.md ./
 COPY src/ src/
 # Bytecode is compiled now: the runtime file system is read-only, so Python could not cache it there.
+# Build stage only: the runtime image receives nothing but /deps, so no package cache reaches it.
+# kics-scan ignore-line
 RUN uv pip install --no-deps --target /deps . \
  && python -m compileall -q /deps
 
