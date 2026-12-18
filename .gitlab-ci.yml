@@ -76,9 +76,12 @@ secret_detection:
     paths:
       - gl-secret-detection-report.json
 
-kics-iac-sast:
-  # The template puts it in stage "test", which this pipeline does not have.
+iac-sast:
+  # Base job of the IaC template; it never runs itself, but GitLab checks its stage too. The
+  # template sets "test", which this pipeline does not have; kics-iac-sast inherits "scan".
   stage: scan
+
+kics-iac-sast:
   # KICS names its report gl-sast-report.json, like Semgrep. The gate downloads both into one
   # folder, where one would silently replace the other; this one gets its own name.
   after_script:

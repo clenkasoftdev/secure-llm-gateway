@@ -33,7 +33,6 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - **Two managed identities.** `id-slg-deploy` for the pipeline, `id-slg-runtime` for the apps. User-assigned rather than app registrations: no client secret can even exist, and they need no rights in Entra ID itself.
 - **All role assignments are made once by a subscription Owner** (`infra/bootstrap/bootstrap.sh`), not by Terraform. The deploy identity has `Contributor` and `AcrPush` on the app resource group and data access to the state container, but no right to assign roles: a stolen pipeline token can change the app's resources, but cannot grant itself or anyone else further access.
 - **Bootstrap by script, not by Terraform.** The resources the pipeline needs in order to log in and to store its state cannot be created by that pipeline. A short, idempotent `az` script has no state of its own to store and is easy to review.
-
 - **Azure Policy guards what `Contributor` could weaken.** Built-in policies with effect Deny on the app resource group reject a registry with an admin account or anonymous pull, a Key Vault with access policies instead of RBAC (with access policies, `Contributor` could grant itself access to secrets), and container apps without a managed identity. The deploy identity cannot remove policy assignments.
 
 ### State (task 1)
@@ -84,8 +83,8 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 ### IaC scanning (task 4)
 
 - **GitLab's IaC scanner (KICS, Free tier)** checks Terraform, Dockerfiles and `compose.yaml` in every pipeline; the security gate fails on findings at or above `IAC_FAIL_SEVERITY` (High), like SAST.
-- Two pitfalls of the template, handled in the job extension: it puts the job in stage `test`, which this pipeline does not have; and it names its report `gl-sast-report.json` like Semgrep, so in the gate's folder one report would silently replace the other. The IaC report is renamed to `gl-iac-report.json`, and a missing report fails the gate.
-- **Accepted findings are marked in the code**, with a `kics-scan ignore` comment and the reason next to the setting, and listed in the audit table above. No rule is switched off globally: every exception sits where a reviewer reads the code.
+- Two pitfalls of the template, handled in the job extensions: it sets stage `test`, which this pipeline does not have, on its base job `iac-sast` (GitLab checks the stage of every job, even one that never runs, so the pipeline would not even be created); and it names its report `gl-sast-report.json` like Semgrep, so in the gate's folder one report would silently replace the other. The base job gets stage `scan`, the IaC report is renamed to `gl-iac-report.json`, and a missing report fails the gate.
+- **Accepted findings are marked in the code**, with a `kics-scan ignore` comment and the reason next to the setting, and listed in the audit table below. No rule is switched off globally: every exception sits where a reviewer reads the code.
 
 ### At team scale
 
@@ -110,9 +109,6 @@ Defender for Cloud's default initiative (`SecurityCenterBuiltIn`, audit only) re
 | Virtual network: DDoS Network Protection | accepted | about 3,000 $/month; Azure's always-on infrastructure protection covers the public endpoint |
 | Container registry: vulnerability assessment (Defender for Containers) | accepted | paid; every image is scanned (Trivy) before it is signed, and only signed images reach the registry. Gap: no re-scan without a rebuild (ADR-0013) |
 | Container registry: private link | accepted | needs the Premium tier (about 50 $ instead of 5 $/month); named above as the step towards a complete egress barrier |
-
-### Planned for the following tasks
-
 
 ## Alternatives considered
 
