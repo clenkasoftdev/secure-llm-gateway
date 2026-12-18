@@ -518,6 +518,9 @@ infra-plan:
   stage: infra
   needs:
     - job: infra-check
+    # TF_VAR_gateway_image / TF_VAR_guardrails_image: the images just published to ACR, by digest.
+    - job: publish-gateway-image
+    - job: publish-guardrails-image
   script:
     - *terraform-init-azure
     - terraform plan -lock-timeout=5m -out=tfplan
@@ -536,6 +539,9 @@ infra-apply:
     - job: infra-plan               # its saved plan
     - job: security-gate            # nothing reaches Azure past a failed gate
       artifacts: false
+    # The same TF_VAR_*_image values as the plan, for the check after the apply.
+    - job: publish-gateway-image
+    - job: publish-guardrails-image
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
       when: manual                  # the approval: read the plan in infra-plan's log, then start this
@@ -543,6 +549,27 @@ infra-apply:
     - *terraform-init-azure
     # A saved plan applies without a prompt, and Terraform refuses it if the state changed since.
     - terraform apply -lock-timeout=5m tfplan
+    # Right after an apply, a new plan must be empty. If it is not, the code says something Azure
+    # does not keep (a perpetual diff), and every later plan would hide real changes behind it.
+    # -detailed-exitcode: 0 = no changes, 2 = changes, 1 = error.
+    - |
+      status=0
+      terraform plan -lock-timeout=5m -detailed-exitcode -no-color > after-apply.txt || status=$?
+      if [ "$status" -ne 0 ]; then
+        cat after-apply.txt
+        echo "The plan after the apply is not empty (exit $status): fix the code, see above."
+        exit 1
+      fi
+    # Smoke test without credentials: the public endpoint answers. The first call may wait for a
+    # cold start (scale to zero), hence the retries.
+    - url="$(terraform output -raw gateway_url)"
+    - |
+      for i in $(seq 1 30); do
+        wget -q -O /dev/null "$url/healthz" && { echo "Gateway healthy: $url"; exit 0; }
+        sleep 5
+      done
+      echo "Gateway not healthy after 150 s: $url/healthz"
+      exit 1
 
 infra-destroy:
   extends: [.terraform, .azure-oidc]
@@ -560,5 +587,8 @@ infra-destroy:
         exit 1
       fi
     - *terraform-init-azure
+    # Destroy does not use the images, but Terraform requires every variable to have a value.
+    - export TF_VAR_gateway_image="unused@sha256:$(printf '0%.0s' $(seq 1 64))"
+    - export TF_VAR_guardrails_image="$TF_VAR_gateway_image"
     - terraform destroy -auto-approve -lock-timeout=5m
 

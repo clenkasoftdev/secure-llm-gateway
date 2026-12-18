@@ -72,6 +72,15 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - Considered: generating the secrets in Terraform (values in state and plan); in a pipeline job (Key Vault write access for the pipeline, and the new API key would have to leave the job through a log or artifact); from inside the VNet (no firewall change, but costs a jump host or Cloud Shell storage); the portal's "add client IP" (manual, easy to forget to remove).
 - **Open points:** expiry dates on secrets are recommended (Defender has a policy for it), but whether Container Apps still fetches an expired secret is untested, and the gateway would not start without it; to be tested before use. One API key (index 0) only: each further key needs its own secret entries in the app's Terraform definition; several clients are a follow-up.
 
+### The two apps (task 3d)
+
+- **gateway:** external HTTPS ingress, no plain HTTP; secrets as Key Vault references, mounted as files in `/run/secrets`; 0.5 vCPU, 1 GiB. **guardrails:** internal ingress only (requests from outside the environment get 404 from its proxy); 0.25 vCPU, 0.5 GiB. Both: image by digest from ACR (the variables reject anything else), pulled and secrets read with `id-slg-runtime`; single revision; 0 to 2 replicas; startup, liveness and readiness probes.
+- **The gateway calls guardrails at `https://guardrails.internal.<environment domain>`**, not `http://guardrails`: with insecure connections off, the environment redirects HTTP to HTTPS, and .NET turns a redirected POST into a GET. TLS between the services comes with it.
+- **Scale to zero, with longer guardrails timeouts in Azure** (attempt 10 s, total 20 s instead of 2 s and 5 s): a cold guardrails replica needs a few seconds before it answers. The gateway still fails closed with 503 if guardrails does not answer at all. Considered: one guardrails replica always on, which removes the cold start but costs money every hour.
+- **No security context in Container Apps**: no read-only root file system, enforced non-root user or dropped capabilities as under compose. Both images run as numeric non-root users and write nothing, but the platform does not enforce it. A known difference to the local stack and to Kubernetes.
+- **After every apply, the pipeline checks that a new plan is empty** (`plan -detailed-exitcode`) and that the public `/healthz` answers. Found by the first run of task 3b: a diagnostic setting attribute Azure does not keep produced a change in every plan; such perpetual diffs hide real changes and now fail the job.
+- **The plan uses exactly the images published in the same pipeline** (`TF_VAR_*_image` from the publish jobs): what is deployed is what was tested, scanned, signed and copied, by digest.
+
 ### At team scale
 
 The mechanisms above fit one person who is also the subscription owner. The principles stay the same at team scale (secrets never in Terraform, state, pipeline or logs; only key hashes stored; Key Vault behind a firewall; every access logged); the mechanisms would change:
@@ -98,7 +107,6 @@ Defender for Cloud's default initiative (`SecurityCenterBuiltIn`, audit only) re
 
 ### Planned for the following tasks
 
-- **Secrets from Key Vault as files.** Container Apps references Key Vault secrets with the runtime identity and mounts them as files; the gateway reads them with key-per-file configuration exactly as under `docker compose`. Unversioned references pick up a new version within 30 minutes and the file changes; the gateway reads the pepper at startup, so a rotation is: new version in Key Vault, then restart the revision. A pepper rotation invalidates all API keys anyway (ADR-0011) and is a planned step. Secret names follow Container Apps' naming rules (task 3a).
 - **IaC scanning** of the Terraform code (GitLab's KICS-based scanner, available on Free), evaluated by the security gate.
 
 ## Alternatives considered

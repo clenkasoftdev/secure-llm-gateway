@@ -16,6 +16,7 @@ infra/
 ├── keyvault.tf                  # Key Vault (RBAC) and its audit log
 ├── monitoring.tf                # Log Analytics workspace
 ├── environment.tf               # Container Apps environment and its logs
+├── apps.tf                      # the two container apps: gateway (public), guardrails (internal)
 ├── outputs.tf
 └── .terraform.lock.hcl          # exact provider version and hashes
 ```
@@ -93,8 +94,8 @@ After the first `infra-apply`, one more, from its output `registry_login_server`
 |---|---|---|---|
 | `infra-check` | merge requests that touch `infra/` or the CI file, and `main` | none | `terraform fmt -check`, `init -backend=false`, `validate` |
 | `publish-*-image` | every `main` pipeline, after signing | `id-slg-deploy` via OIDC (`AcrPush`) | verifies the signature, copies image, signature and SBOM attestation by digest to ACR, verifies there again |
-| `infra-plan` | every `main` pipeline | `id-slg-deploy` via OIDC | plan against the real state; saved as an artifact (Developer access only, 1 day) |
-| `infra-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan; needs the security gate to have passed |
+| `infra-plan` | every `main` pipeline | `id-slg-deploy` via OIDC | plan against the real state, with the images just published (by digest); saved as an artifact (Developer access only, 1 day) |
+| `infra-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan; needs the security gate to have passed; then checks that a new plan is empty and that the gateway's public `/healthz` answers |
 | `infra-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes everything Terraform manages; refuses unless started with the variable `CONFIRM_DESTROY=destroy` |
 
 The approval is the manual start of `infra-apply`: read the plan in the log of `infra-plan` first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.

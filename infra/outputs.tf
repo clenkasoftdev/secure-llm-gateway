@@ -27,3 +27,8 @@ output "runtime_identity_id" {
   description = "Resource ID of the runtime identity the apps will use."
   value       = data.azurerm_user_assigned_identity.runtime.id
 }
+
+output "gateway_url" {
+  description = "Public URL of the gateway."
+  value       = "https://${azurerm_container_app.gateway.ingress[0].fqdn}"
+}
