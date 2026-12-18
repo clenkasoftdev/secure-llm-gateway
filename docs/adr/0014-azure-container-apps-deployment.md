@@ -1,6 +1,6 @@
 # ADR-0014: Deployment to Azure Container Apps
 
-- **Status:** Proposed (written alongside milestone v0.7.0; accepted at its release)
+- **Status:** Accepted (released with v0.7.0, 2026-12-18)
 - **Date:** 2026-12-16
 
 ## Context
@@ -48,7 +48,7 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - **Every vault access is logged** (diagnostic setting, category group `audit`, into Log Analytics): the counterpart to the accepted risk that whoever can deploy could read the secrets.
 - **Log Analytics with Entra ID only** (`local_authentication_enabled = false`): its shared keys cannot be used. The environment therefore sends logs through Azure Monitor and a diagnostic setting instead of the shared key. 30 days' retention and a daily ingestion cap (0.5 GB) keep the cost bounded; when the cap is reached, logging pauses until the next day.
 - **Registry Basic**, admin account off (and denied by policy); Basic has no anonymous pull.
-- **Pipeline:** `infra-check` in merge requests without any Azure access; on `main` an automatic `plan` with the saved plan as an artifact (Developer access only), a manual `apply` of exactly that plan after the security gate, and a manual `destroy` that needs a confirmation variable. All Azure jobs are serialized (GitLab `resource_group`) and never cancelled midway.
+- **Pipeline:** `infra-check` in merge requests without any Azure access; on `main` an automatic `plan` with the saved plan as an artifact (Developer access only), and a manual `apply` of exactly that plan after the security gate. A manual `destroy` job was part of this step and removed before the release (see *Tear-down* below). All Azure jobs are serialized (GitLab `resource_group`) and never cancelled midway.
 - **Terraform 1.17, azurerm 5.x** with the lock file committed and `init -lockfile=readonly` in CI: provider version and package hashes are exactly as reviewed. azurerm 5 no longer registers resource providers by default, which matches the bootstrap doing it. Terraform rather than OpenTofu: the common choice in Azure projects.
 
 ### Gateway configuration for Azure (task 3a)
@@ -60,8 +60,8 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 
 - **Signed images into ACR, signature included.** On `main`, after signing, `publish-<service>-image` verifies the image's signature in GitLab's registry, copies image, signature and SBOM attestation by digest with `cosign copy`, and verifies both again in ACR. The login needs no secret and no Azure CLI: `ci/scripts/acr_login.sh` exchanges the job's GitLab ID token for an Entra ID access token of `id-slg-deploy` whose audience is the registry only (not Azure Resource Manager), and that for a registry token through ACR's documented `/oauth2/exchange` endpoint; tokens pass on stdin only, never as arguments or in the log. First attempt: cosign's built-in ACR credential helper with `AZURE_FEDERATED_TOKEN`, which needs no code of our own; the cosign 2.4 from Alpine's packages did not authenticate (`UNAUTHORIZED` on the first push), so the exchange is done explicitly. Considered: the Azure CLI image (large, cosign would have to be added to it). Each job hands its digest on as `TF_VAR_<service>_image`, so later jobs get both images under distinct names.
 - **Key Vault firewall:** `default_action = Deny`, no bypass for "trusted Azure services", only the apps subnet admitted through a service endpoint (free). Container Apps fetches Key Vault references through the environment's network (Microsoft's documentation requires the `AzureKeyVault` service tag on an egress firewall for this), so the apps keep working; Terraform and the pipeline use only Azure Resource Manager, which the firewall does not affect. Setting a secret needs a temporary IP rule (task 3c).
-- **Purge protection on.** Correction of task 2, which left it off on the assumption that it would block the destroy/apply cycle. It does not: the next apply *recovers* the soft-deleted vault, which purge protection allows; it only rules out deleting the vault and its secrets for good within 90 days. It cannot be switched off again, which is the point.
-- **Open point, to test on the first deliberate destroy/apply cycle:** deleted vaults live at subscription scope (`…/locations/westeurope/deletedVaults/…`), where the deploy identity has no rights. If the next apply cannot recover the vault for that reason, the Owner runs `az keyvault recover --name <vault>` once before it; a custom role with only that permission is the alternative.
+- **Purge protection on.** Correction of task 2, which left it off on the assumption that it would block rebuilding after a tear-down. It does not: a soft-deleted vault can be *recovered* with its secrets, which purge protection allows; it only rules out deleting the vault and its secrets for good within 90 days. It cannot be switched off again, which is the point.
+- **Recovery is an Owner step, untested:** deleted vaults live at subscription scope (`…/locations/westeurope/deletedVaults/…`), where the deploy identity has no rights, so after a tear-down the Owner runs `az keyvault recover --name <vault>` before the next apply (`infra/README.md`). A custom role with only that permission is the alternative. With the planned layer split (below) the vault is no longer part of any tear-down.
 
 ### Secrets into Key Vault (task 3c)
 
@@ -85,6 +85,14 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - **GitLab's IaC scanner (KICS, Free tier)** checks Terraform, Dockerfiles and `compose.yaml` in every pipeline; the security gate fails on findings at or above `IAC_FAIL_SEVERITY` (High), like SAST.
 - Two pitfalls of the template, handled in the job extensions: it sets stage `test`, which this pipeline does not have, on its base job `iac-sast` (GitLab checks the stage of every job, even one that never runs, so the pipeline would not even be created); and it names its report `gl-sast-report.json` like Semgrep, so in the gate's folder one report would silently replace the other. The base job gets stage `scan`, the IaC report is renamed to `gl-iac-report.json`, and a missing report fails the gate.
 - **Accepted findings are marked in the code**, with a `kics-scan ignore` comment and the reason next to the setting, and listed in the audit table below. No rule is switched off globally: every exception sits where a reviewer reads the code.
+
+### Tear-down: removed before the release (task 5)
+
+- **What was planned:** a manual `infra-destroy` job (`terraform destroy`, with a confirmation variable) and a later `apply` to rebuild, to keep costs down between demonstrations.
+- **Why it was removed:** walking through it before the first run showed that it removes *everything* in the state, including the container registry. The next pipeline's publish jobs then have nowhere to copy the images to, so `plan` and `apply` cannot run: the pipeline cannot rebuild what it tore down. Recreating the environment would also change its default domain and with it the public URL, and Key Vault (purge protection) can only come back through the Owner. A job that leaves the pipeline unable to redeploy is worse than no job, so v0.7.0 ships without it.
+- **The underlying mistake:** the resources have two lifecycles. Network, registry, Key Vault, logs and the Container Apps environment are a long-lived platform; the two apps are disposable. The bootstrap already separates the state storage, which outlives everything, into its own resource group; that principle was not carried through to platform and apps.
+- **Decision for the next step ([#11](https://gitlab.com/clenkasoft/secure-llm-gateway/-/issues/11), v0.7.1):** two Terraform states and two resource groups, `rg-slg-prod` (platform, `prevent_destroy` on registry, Key Vault and workspace) and `rg-slg-prod-apps` (the apps, found by the platform's resource names through data sources, not by reading the platform's state). The tear-down job returns for the app layer only and is tested both ways. Considered: `terraform destroy -target` on the two apps in the current single state, which works but treats an exceptional Terraform option as routine and leaves platform and apps coupled.
+- **Until then:** idle apps scale to zero, and the environment on the Consumption plan costs nothing without replicas, so there is little to save. A complete tear-down is a documented Owner action (`infra/README.md`), not a pipeline job.
 
 ### At team scale
 
@@ -138,5 +146,5 @@ IaC scanning (task 4) reported 28 findings, none at or above High: 2 Medium and 
 - Negative: whoever can deploy can run code with the runtime identity and therefore read the app's secrets. This is inherent to any deployment right; it is limited by branch protection on `main` and the manual apply, and Key Vault's audit log records every read (task 2).
 - Negative: roles are assigned on the resource group, not on the individual registry and vault, because those do not exist yet when the bootstrap runs. The group contains only this project.
 - Negative: no deployment approvals in the GitLab sense (Premium); the manual job is the approval.
-- Negative: fixed costs of a few euros per month, mostly the container registry; the `destroy` job and a fresh `apply` allow tearing everything down in between.
-- Follow-ups: a separate identity for `plan` with read-only rights would need a second subject, i.e. flexible federated credentials; revisit when they are generally available.
+- Negative: fixed costs of a few euros per month, mostly the container registry, which runs whether or not the apps do. No tear-down from the pipeline until the layer split ([#11](https://gitlab.com/clenkasoft/secure-llm-gateway/-/issues/11)).
+- Follow-ups: platform and app layers in separate states and resource groups, with a tear-down job for the apps ([#11](https://gitlab.com/clenkasoft/secure-llm-gateway/-/issues/11)). A separate identity for `plan` with read-only rights would need a second subject, i.e. flexible federated credentials; revisit when they are generally available.

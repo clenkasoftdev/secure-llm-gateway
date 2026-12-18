@@ -18,7 +18,8 @@ A small, production-grade gateway that sits between business applications and LL
 | PII detection & redaction (e-mail, IBAN with mod-97, card numbers with Luhn, phone) | Guardrails (Python) |
 | Prompt-injection heuristics, input/output size limits | Guardrails |
 | Audit trail with **metadata only** — prompts and completions are never persisted | Gateway |
-| OpenTelemetry traces & metrics across both services | Both |
+| Deployment to Azure Container Apps with Terraform, keyless from the pipeline (GitLab OIDC) | `infra/` |
+| OpenTelemetry traces & metrics across both services *(planned, v0.8.0)* | Both |
 
 ## Architecture
 
@@ -33,7 +34,7 @@ flowchart LR
     end
 
     gw -->|redacted prompt| llm[(LLM provider<br/>Azure OpenAI / Anthropic / Mock)]
-    gw -.->|traces, metrics, audit events| otel[(OpenTelemetry<br/>collector)]
+    gw -.->|traces, metrics, audit events| otel[(OpenTelemetry<br/>collector, planned)]
     gr -.-> otel
 ```
 
@@ -44,7 +45,7 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 ```
 .
 ├── compose.yaml          # both services locally, hardened like in production
-├── ci/                   # pipeline scripts (security gate)
+├── ci/                   # pipeline scripts (security gate, Azure registry login)
 ├── contracts/            # OpenAPI contracts — the source of truth between services
 ├── docs/
 │   ├── architecture.md   # context, containers, request flow, deployment view
@@ -53,7 +54,7 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 │   ├── gateway/          # .NET 10 public API
 │   └── guardrails/       # Python 3.13 internal inspection service
 ├── .devcontainer/        # hardened dev container: .NET 10, Python 3.13, Claude Code, egress firewall
-└── infra/                # Terraform (Azure Container Apps) — added in a later step
+└── infra/                # Terraform (Azure Container Apps), one-time bootstrap, Key Vault tool
 ```
 
 ## Quick start
@@ -103,17 +104,28 @@ cd services/gateway && dotnet run --project src/Gateway.Api      # http://localh
 
 Then send the same `curl` request from terminal 2. Stopping terminal 1 shows the `503`.
 
+## Deployment (Azure)
+
+Both services run as Azure Container Apps in West Europe, deployed by the pipeline from `main` ([ADR-0014](docs/adr/0014-azure-container-apps-deployment.md), setup in [infra/README.md](infra/README.md)):
+
+- **No stored Azure credential.** Each job exchanges its short-lived GitLab ID token for an Entra ID token of a managed identity that trusts only `main` of this project. The pipeline cannot assign roles; Azure Policy denies the settings it could otherwise weaken.
+- **What runs is what was tested.** Only images signed on `main` are copied to the Azure registry, with their signature and SBOM, and Terraform deploys them by digest. `apply` is a manual step after reading the plan.
+- **The gateway is the only public endpoint** (HTTPS only). Guardrails has internal ingress; the subnet's outbound traffic is limited to the Azure services the platform needs.
+- **Secrets stay out of code, CI and Terraform state.** The pepper and API key hashes are written straight to Key Vault (RBAC, purge protection, reachable only from the apps' subnet, every access logged) and reach the gateway as mounted files.
+
 ## Continuous integration
 
 Every merge request runs a pipeline that must pass before merging ([ADR-0007](docs/adr/0007-monorepo-child-pipelines.md), [ADR-0012](docs/adr/0012-ci-quality-and-security-gates.md)):
 
 | Stage | What runs |
 |---|---|
-| Scan (always) | SAST (Semgrep, C# and Python), Secret Detection, **security gate**: fails on any secret and on SAST findings rated High or above |
+| Scan (always) | SAST (Semgrep, C# and Python), Secret Detection, IaC scanning (KICS: Terraform, Dockerfiles, compose), **security gate**: fails on any secret and on SAST or IaC findings rated High or above |
 | Guardrails (if changed) | ruff lint and format, `mypy --strict`, `pip-audit`, pytest with ≥ 90 % coverage |
 | Gateway (if changed) | format check, Release build with warnings as errors, vulnerable package check, tests with ≥ 90 % line and ≥ 80 % branch coverage |
 | Images (if changed) | rootless BuildKit build, container scan (Trivy) with a CycloneDX SBOM; the security gate also fails on fixable image vulnerabilities rated High or above |
 | Sign (`main` only) | keyless cosign signature and signed SBOM attestation, verified in the same job |
+| Publish (`main` only) | verifies the signature, copies image, signature and SBOM to the Azure registry by digest, verifies again there |
+| Infra | `terraform fmt`/`validate` in MRs that touch `infra/` (no Azure access); on `main` a plan against the real state, then a **manual** apply of exactly that plan, followed by an empty-plan check and a health check of the public endpoint |
 | Release (`vX.Y.Z` tags) | verifies the signatures, then tags the images `main` built for that commit — no rebuild |
 
 `main` is protected. Test results, coverage and lint findings appear directly in the merge request. Dependencies and image digests are pinned and kept current by Renovate, which also opens fix MRs for known vulnerabilities ([ADR-0013](docs/adr/0013-container-images-and-supply-chain.md)). To verify a released image, see [SECURITY.md](SECURITY.md#verifying-an-image).
@@ -126,7 +138,8 @@ Every merge request runs a pipeline that must pass before merging ([ADR-0007](do
 - [x] Authentication, rate limiting, budgets
 - [x] GitLab CI: parent/child pipelines, coverage gates, dependency audits, SAST and secret detection with a security gate
 - [x] Hardened images, `docker compose`, container scanning, SBOM (CycloneDX), keyless cosign signing, digest pins with Renovate
-- [ ] Terraform for Azure Container Apps, keyless deploy via GitLab OIDC
+- [x] Terraform for Azure Container Apps, keyless deploy via GitLab OIDC, IaC scanning
+- [ ] Separate platform and app layers in Azure, with a tear-down job for the apps
 - [ ] Observability stack (OTel collector + Grafana) added to `docker compose`
 - [ ] Threat model (STRIDE) and OWASP LLM Top 10 mapping
 

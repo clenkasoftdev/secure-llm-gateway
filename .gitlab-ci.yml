@@ -40,9 +40,10 @@ stages:
 # ---------------------------------------------------------------------------
 # Security scanning (GitLab Free tier)
 # ---------------------------------------------------------------------------
-# These run in EVERY pipeline, whatever changed: a secret or an insecure setting can be committed in
-# any file. This also means every MR has a pipeline, which "Pipelines must succeed" needs (a
-# docs-only MR would otherwise have none and could not be merged).
+# SAST, Secret Detection and IaC scanning run in EVERY pipeline, whatever changed: a secret or an
+# insecure setting can be committed in any file. This also means every MR has a pipeline, which
+# "Pipelines must succeed" needs (a docs-only MR would otherwise have none and could not be merged).
+# Container scanning runs per image, only when the image is built (see Container images below).
 include:
   - template: Jobs/SAST.gitlab-ci.yml                 # Semgrep: C# and Python
   - template: Jobs/Secret-Detection.gitlab-ci.yml     # Gitleaks-based, scans the MR's commits
@@ -174,7 +175,7 @@ gateway:
 # Container images (ADR-0013)
 # ---------------------------------------------------------------------------
 # In the parent pipeline, not in the service children: keyless signing with GitLab's OIDC token
-# (next step) is not supported in child pipelines.
+# (see Signing below) is not supported in child pipelines.
 #
 # Every image is pushed as <registry>/<service>:<commit SHA>. MR images are pushed too, because
 # the scanner pulls from the registry; the registry cleanup policy removes them again.
@@ -310,7 +311,8 @@ scan-guardrails-image:
 # project path, branch and commit become publicly visible.
 
 .cosign:
-  # Cosign from Alpine's packages (>= 2.0.1 required). Version and digest pinning: next task.
+  # Cosign from Alpine's packages (>= 2.0.1 required), so its version follows the Alpine release.
+  # Tag and digest are kept current by Renovate, like every image in this file.
   image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
   interruptible: false            # never stop halfway through signing or tagging
   timeout: 10 minutes
@@ -477,10 +479,14 @@ publish-guardrails-image:
 #   infra-check    MR (if infra/ or this file changed) and main: fmt, init without backend, validate
 #   infra-plan     main: plan against the real state, saved as an artifact
 #   infra-apply    main, manual: applies exactly that saved plan
-#   infra-destroy  main, manual, needs CONFIRM_DESTROY=destroy: removes what Terraform manages
+# No destroy job: platform and apps share one state, so a destroy would also remove the registry
+# and the pipeline could not redeploy. It returns for the apps only once they have their own state
+# (issue #11, ADR-0014). A complete tear-down is an Owner action (infra/README.md).
 .terraform:
   image:
-    name: hashicorp/terraform:1.17.3
+    # Within the range infra/versions.tf allows; keep the local tf() helper (infra/README.md) on
+    # the same tag.
+    name: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
     entrypoint: [""]                  # the image's entrypoint is terraform itself
   timeout: 20 minutes
   variables:
@@ -592,25 +598,3 @@ infra-apply:
       done
       echo "Gateway not healthy after 150 s: $url/healthz"
       exit 1
-
-infra-destroy:
-  extends: [.terraform, .azure-oidc]
-  stage: infra
-  needs:
-    - job: infra-check
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
-      when: manual
-  script:
-    # A second, deliberate step: run the job with the variable CONFIRM_DESTROY=destroy.
-    - |
-      if [ "${CONFIRM_DESTROY:-}" != "destroy" ]; then
-        echo "Refusing to destroy: run this job with the variable CONFIRM_DESTROY=destroy."
-        exit 1
-      fi
-    - *terraform-init-azure
-    # Destroy does not use the images, but Terraform requires every variable to have a value.
-    - export TF_VAR_gateway_image="unused@sha256:$(printf '0%.0s' $(seq 1 64))"
-    - export TF_VAR_guardrails_image="$TF_VAR_gateway_image"
-    - terraform destroy -auto-approve -lock-timeout=5m
-
