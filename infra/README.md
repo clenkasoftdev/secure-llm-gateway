@@ -7,6 +7,8 @@ infra/
 ├── bootstrap/
 │   ├── gitlab-oidc-subject.sh   # once: GitLab ID tokens with an immutable subject
 │   └── bootstrap.sh             # once: Azure setup by a subscription Owner
+├── tools/
+│   └── azure-key.sh             # the gateway's pepper and API key into Key Vault
 ├── versions.tf, providers.tf    # Terraform and azurerm versions, state backend, provider settings
 ├── main.tf, variables.tf        # lookups of what the bootstrap created, names, inputs
 ├── network.tf                   # VNet, delegated subnet, NSG with the outbound allow list
@@ -98,6 +100,16 @@ After the first `infra-apply`, one more, from its output `registry_login_server`
 The approval is the manual start of `infra-apply`: read the plan in the log of `infra-plan` first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.
 
 After `infra-destroy`, Key Vault and the Log Analytics workspace are soft-deleted, not purged: the next apply recovers the vault with its secrets.
+
+## Secrets for the gateway
+
+Terraform creates the vault, never its contents. After the first `infra-apply`, in WSL:
+
+```bash
+eval "$(bash infra/tools/azure-key.sh)"        # client ID "local-dev"; $KEY is set in this shell
+```
+
+The script opens the vault's firewall for your current IPv4 address only while it runs, keeps an existing pepper (`--rotate-pepper` replaces it and invalidates all keys), stores a new API key's ID, client ID and hash, and prints the key once. Running it again replaces the key. Details and alternatives: ADR-0014.
 
 ## Working locally
 
