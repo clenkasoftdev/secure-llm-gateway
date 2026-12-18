@@ -81,6 +81,12 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - **After every apply, the pipeline checks that a new plan is empty** (`plan -detailed-exitcode`) and that the public `/healthz` answers. Found by the first run of task 3b: a diagnostic setting attribute Azure does not keep produced a change in every plan; such perpetual diffs hide real changes and now fail the job.
 - **The plan uses exactly the images published in the same pipeline** (`TF_VAR_*_image` from the publish jobs): what is deployed is what was tested, scanned, signed and copied, by digest.
 
+### IaC scanning (task 4)
+
+- **GitLab's IaC scanner (KICS, Free tier)** checks Terraform, Dockerfiles and `compose.yaml` in every pipeline; the security gate fails on findings at or above `IAC_FAIL_SEVERITY` (High), like SAST.
+- Two pitfalls of the template, handled in the job extension: it puts the job in stage `test`, which this pipeline does not have; and it names its report `gl-sast-report.json` like Semgrep, so in the gate's folder one report would silently replace the other. The IaC report is renamed to `gl-iac-report.json`, and a missing report fails the gate.
+- **Accepted findings are marked in the code**, with a `kics-scan ignore` comment and the reason next to the setting, and listed in the audit table above. No rule is switched off globally: every exception sits where a reviewer reads the code.
+
 ### At team scale
 
 The mechanisms above fit one person who is also the subscription owner. The principles stay the same at team scale (secrets never in Terraform, state, pipeline or logs; only key hashes stored; Key Vault behind a firewall; every access logged); the mechanisms would change:
@@ -107,7 +113,6 @@ Defender for Cloud's default initiative (`SecurityCenterBuiltIn`, audit only) re
 
 ### Planned for the following tasks
 
-- **IaC scanning** of the Terraform code (GitLab's KICS-based scanner, available on Free), evaluated by the security gate.
 
 ## Alternatives considered
 
