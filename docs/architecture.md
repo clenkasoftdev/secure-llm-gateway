@@ -23,7 +23,7 @@ flowchart TB
     sec[Security / platform team] -->|configures policies, reviews audit| sys
     sys -->|HTTPS| aoai[Azure OpenAI]
     sys -->|HTTPS| anth[Anthropic API]
-    sys -->|OTLP| obs[Observability backend]
+    sys -.->|OTLP, planned| obs[Observability backend]
     sys -->|managed identity| kv[Azure Key Vault]
 ```
 
@@ -33,7 +33,7 @@ flowchart TB
 |---|---|---|---|
 | **Gateway** | .NET 10, ASP.NET Core minimal APIs | Public (HTTPS) | AuthN/Z, rate limiting, budgets, provider routing, audit events |
 | **Guardrails** | Python 3.13, FastAPI, Pydantic v2 | Internal only | Stateless inspection: PII detection/redaction, injection heuristics, size limits |
-| **OTel collector** | OpenTelemetry Collector | Internal | Receives traces/metrics/logs, exports to backend |
+| **OTel collector** *(planned, v0.8.0)* | OpenTelemetry Collector | Internal | Receives traces/metrics/logs, exports to backend |
 
 The split and its trade-offs are recorded in [ADR-0002](adr/0002-polyglot-gateway-and-guardrails.md). The interface between the two services is [`contracts/guardrails.openapi.yaml`](../contracts/guardrails.openapi.yaml).
 
@@ -79,36 +79,54 @@ sequenceDiagram
 | **Authentication** | One `Authorization: Bearer` header, routed by a policy scheme: `slg_…` API keys (HMAC-SHA256 with a server-side pepper, [ADR-0011](adr/0011-api-key-authentication.md)) or Entra ID app tokens (RS256, app role `Gateway.Invoke`). Both resolve to a `client_id` claim. Fallback policy: every endpoint requires a client unless marked anonymous. |
 | **Rate limiting** | ASP.NET Core `RateLimiter`, token bucket per `client_id`; unauthenticated requests share a stricter bucket per IP (throttles key guessing). 429 with `Retry-After`. *Known limitation:* in-memory, so limits are per replica; a distributed limiter is the next step. |
 | **Budgets** | Daily token budget per client behind `ITokenBudget`: reserve the worst case before the call, commit actual usage after, release when nothing reached the provider. Blocked output is still charged. In-memory per replica by default. |
-| **Resilience** | Guardrails call: short timeout (2 s), one retry on transient errors, circuit breaker; **fails closed** ([ADR-0005](adr/0005-guardrails-fail-closed.md)). Provider call: timeout + retry with jitter via `Microsoft.Extensions.Http.Resilience`. |
-| **Observability** | OpenTelemetry in both services; W3C `traceparent` propagated gateway → guardrails, so one trace covers the whole request. Metrics: requests, blocks by reason, findings by type, tokens and cost by client. |
+| **Resilience** | Guardrails call: short timeouts (locally 2 s per attempt, 5 s in total; in Azure 10 s and 20 s, because guardrails may first have to start from zero), one retry on transient errors, circuit breaker; **fails closed** ([ADR-0005](adr/0005-guardrails-fail-closed.md)). Provider call: timeout + retry with jitter via `Microsoft.Extensions.Http.Resilience`. |
+| **Observability** | *Planned (v0.8.0):* OpenTelemetry in both services; W3C `traceparent` propagated gateway → guardrails, so one trace covers the whole request. Metrics: requests, blocks by reason, findings by type, tokens and cost by client. |
 | **Audit** | `AuditEvent` per request via `IAuditSink`, written as structured log in category `Gateway.Audit`: outcome, client, model, token counts, finding types/counts, block reasons, duration, trace id. No content by construction ([ADR-0004](adr/0004-no-prompt-persistence.md)). Cost per request is a follow-up once real providers and prices exist. |
-| **Configuration** | 12-factor: environment variables; secrets from Key Vault via managed identity in Azure. No secrets in the repository or CI variables for deployment ([ADR-0008](adr/0008-keyless-deploy-gitlab-oidc.md)). |
+| **Configuration** | 12-factor: environment variables for settings; secrets as files in `/run/secrets` (Azure: Key Vault references that Container Apps resolves with the runtime identity and mounts; compose: mounted files; local development: .NET user secrets). No secrets in the repository, in CI variables or in Terraform state ([ADR-0008](adr/0008-keyless-deploy-gitlab-oidc.md), [ADR-0014](adr/0014-azure-container-apps-deployment.md)). |
 
 ## 6. Deployment view (Azure)
 
+Details and the reasons behind each choice: [ADR-0014](adr/0014-azure-container-apps-deployment.md); setup: [infra/README.md](../infra/README.md).
+
 ```mermaid
 flowchart LR
-    subgraph rg[Resource group]
-        subgraph env[Container Apps environment]
-            gw[gateway<br/>external ingress]
-            gr[guardrails<br/>internal ingress]
-            col[otel-collector<br/>internal]
-        end
-        kv[Key Vault]
-        acr[Container Registry]
-        law[Log Analytics]
-        mi[User-assigned<br/>managed identity]
+    gl[GitLab CI<br/>main only] -->|OIDC ID token →<br/>federated credential| dep
+
+    subgraph tf[rg-slg-tfstate]
+        dep[id-slg-deploy]
+        st[(Terraform state<br/>Entra ID only)]
     end
-    gl[GitLab CI] -->|OIDC id_token → federated credential| mi
-    gw --> gr
-    gw -->|managed identity| kv
-    env -->|pull via managed identity| acr
-    col --> law
+
+    subgraph prod[rg-slg-prod]
+        acr[Container Registry<br/>signed images]
+        kv[Key Vault<br/>RBAC, purge protection]
+        law[Log Analytics]
+        rt[id-slg-runtime]
+        subgraph vnet[VNet · subnet snet-apps · NSG: Azure services only]
+            subgraph env[Container Apps environment]
+                gw[gateway<br/>external HTTPS ingress]
+                gr[guardrails<br/>internal ingress]
+            end
+        end
+    end
+
+    client[Client app] -->|HTTPS| gw
+    gw -->|HTTPS, internal| gr
+    dep -->|plan / apply| prod
+    dep -->|copy signed images| acr
+    dep --- st
+    env -->|pull by digest, as id-slg-runtime| acr
+    env -->|secret references, as id-slg-runtime<br/>via service endpoint| kv
+    env -.->|logs| law
+    kv -.->|audit log| law
 ```
 
-- Guardrails has **internal ingress only**; it is unreachable from the internet.
-- Images are pulled from ACR via managed identity (no admin user, no registry passwords).
-- GitLab authenticates to Azure through workload identity federation; CI holds no Azure secret.
+- **Pipeline:** build → scan → sign → copy the signed image (with signature and SBOM) to the registry → `terraform plan` → manual `apply` of that plan. Merge requests only check the Terraform code, without Azure access.
+- **Identities:** `id-slg-deploy` (pipeline) may change resources in `rg-slg-prod` but not assign roles; `id-slg-runtime` (both apps) may only pull images and read secrets. Roles and Deny policies are set once by the subscription owner.
+- **Network:** the subnet has no default outbound access; the NSG allows the Azure service tags the platform needs and denies the rest of the internet. Key Vault accepts requests only from this subnet.
+- **Guardrails** has internal ingress only; requests from outside the environment get `404`.
+- **Scaling:** both apps scale from 0 to 2 replicas; startup, liveness and readiness probes on `/healthz` and `/readyz`.
+- **Planned (v0.7.1):** platform (network, registry, Key Vault, logs, environment) and apps in separate resource groups and Terraform states, so the apps can be torn down and redeployed without touching the platform.
 
 ## 7. Quality attributes and how they are verified
 
@@ -117,4 +135,4 @@ flowchart LR
 | Correctness | Unit tests per service; integration tests with Testcontainers; contract tests against the OpenAPI spec on both sides |
 | Security | GitLab SAST, dependency, secret and container scanning; non-root distroless images; SBOM + signed images |
 | Privacy | Tests assert that no detected value appears in logs, audit events or the provider request |
-| Operability | Health (`/healthz`) and readiness (`/readyz`) endpoints; end-to-end trace visible in local Grafana |
+| Operability | Health (`/healthz`) and readiness (`/readyz`) endpoints, used by the Container Apps probes and checked after every apply; end-to-end trace in local Grafana *(planned, v0.8.0)* |

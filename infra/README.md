@@ -96,11 +96,10 @@ After the first `infra-apply`, one more, from its output `registry_login_server`
 | `publish-*-image` | every `main` pipeline, after signing | `id-slg-deploy` via OIDC (`AcrPush`) | verifies the signature, copies image, signature and SBOM attestation by digest to ACR, verifies there again |
 | `infra-plan` | every `main` pipeline | `id-slg-deploy` via OIDC | plan against the real state, with the images just published (by digest); saved as an artifact (Developer access only, 1 day) |
 | `infra-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan; needs the security gate to have passed; then checks that a new plan is empty and that the gateway's public `/healthz` answers |
-| `infra-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes everything Terraform manages; refuses unless started with the variable `CONFIRM_DESTROY=destroy` |
 
 The approval is the manual start of `infra-apply`: read the plan in the log of `infra-plan` first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.
 
-After `infra-destroy`, Key Vault and the Log Analytics workspace are soft-deleted, not purged: the next apply recovers the vault with its secrets.
+There is no tear-down job: see [Stopping and tearing down](#stopping-and-tearing-down).
 
 ## Secrets for the gateway
 
@@ -135,4 +134,26 @@ az lock delete --name protect-state --resource-group rg-slg-tfstate
 bash infra/bootstrap/bootstrap.sh <subscription-id> <gitlab-project-id>   # puts the lock back
 ```
 
-To remove everything: first destroy the Terraform-managed resources (pipeline job `destroy`), then delete the lock and both resource groups.
+To remove everything: tear down `rg-slg-prod` as described below, then delete the lock and `rg-slg-tfstate`.
+
+## Stopping and tearing down
+
+There is no tear-down job in the pipeline. Platform and apps share one Terraform state, so `terraform destroy` would also remove the container registry, and the next pipeline could not publish its images and therefore not redeploy. Separating the two is planned in [#11](https://gitlab.com/clenkasoft/secure-llm-gateway/-/issues/11) (ADR-0014, *Tear-down*).
+
+**Day to day there is nothing to stop.** Both apps scale to zero replicas when idle, and the environment on the Consumption plan costs nothing without replicas. The fixed cost is the registry.
+
+**Taking the public endpoint offline**, e.g. during an incident (as Owner, in WSL):
+
+```bash
+az containerapp ingress disable --name gateway --resource-group rg-slg-prod
+```
+
+The next `infra-plan` shows the ingress as a change, and `infra-apply` restores it.
+
+**Complete tear-down** (as Owner; untested, done by hand on purpose):
+
+```bash
+az group delete --name rg-slg-prod     # all resources, id-slg-runtime, its roles and the policy assignments
+```
+
+Afterwards Key Vault is soft-deleted, and purge protection keeps its name reserved for 90 days; the Log Analytics workspace is soft-deleted for 14 days. To rebuild: run `bootstrap.sh` again (resource group, identity, roles, policies), recover the vault with its secrets (`az keyvault recover --name <vault>`: the deploy identity has no rights on deleted vaults, which live at subscription scope), then run a `main` pipeline and its `infra-apply`. Terraform's state still lists the deleted resources; the plan notices they are gone and creates them again. The environment gets a new default domain, so the gateway's URL changes.

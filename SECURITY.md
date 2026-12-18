@@ -8,20 +8,23 @@ Please **do not** open a public issue. Report vulnerabilities via GitLab's confi
 
 - Guardrails **fail closed** — no inspection, no egress ([ADR-0005](docs/adr/0005-guardrails-fail-closed.md)).
 - Prompts and completions are **never persisted**; audit events hold metadata only ([ADR-0004](docs/adr/0004-no-prompt-persistence.md)).
-- Guardrails service is internal-only; not reachable from the internet.
-- No long-lived deployment credentials; CI uses OIDC workload identity federation ([ADR-0008](docs/adr/0008-keyless-deploy-gitlab-oidc.md)).
-- Containers run as non-root (numeric UID) on chiseled / distroless images with no shell and no package manager, with a read-only root file system and all capabilities dropped ([ADR-0013](docs/adr/0013-container-images-and-supply-chain.md)).
+- Guardrails service is internal-only; not reachable from the internet (Azure: internal ingress; compose: an internal network without a route out).
+- No long-lived deployment credentials; CI uses OIDC workload identity federation ([ADR-0008](docs/adr/0008-keyless-deploy-gitlab-oidc.md)). Only pipelines on `main` of this project obtain an Azure token: the trust names the numeric project ID, which unlike a project path cannot be renamed or re-registered. Merge request pipelines never get Azure access.
+- The deploy identity can change resources but **cannot assign roles**; all role assignments are made once by the subscription owner. Azure Policy assignments with effect *Deny* block the settings it could otherwise weaken (registry admin user, anonymous pull, Key Vault access policies, container apps without managed identity) ([ADR-0014](docs/adr/0014-azure-container-apps-deployment.md)).
+- Secrets never pass through code, CI variables, Terraform state or logs. The pepper and API key hashes are written directly to Key Vault (RBAC only, purge protection, firewall: only the apps' subnet, every access logged to Log Analytics); Container Apps mounts them as files, read with a managed identity.
+- In Azure the gateway is the only public endpoint, HTTPS only. A network security group limits the apps' outbound traffic to the Azure services they need and denies the rest of the internet.
+- Containers run as non-root (numeric UID) on chiseled / distroless images with no shell and no package manager. Under `docker compose` they also get a read-only root file system and no capabilities ([ADR-0013](docs/adr/0013-container-images-and-supply-chain.md)); Azure Container Apps cannot enforce these (see below).
 - Every image is scanned (Trivy) before it can be signed; the pipeline fails on fixable vulnerabilities rated High or above. Each image carries a CycloneDX SBOM.
-- Images built on `main` are signed keyless with cosign (Sigstore); the SBOM is attached as a signed attestation. Release tags promote exactly these images after verifying their signature, without rebuilding. See [Verifying an image](#verifying-an-image).
+- Images built on `main` are signed keyless with cosign (Sigstore); the SBOM is attached as a signed attestation. Release tags promote exactly these images after verifying their signature, without rebuilding. Only signed images are copied to the Azure registry, with signature and SBOM, verified again there and deployed by digest. See [Verifying an image](#verifying-an-image).
 - Dependencies and base images are pinned (lock files, central package versions, image digests) and kept current by Renovate through merge requests that pass the full pipeline. The bot's token lives in a separate project; this one holds no API token.
-- Every merge request must pass CI: tests with coverage gates, dependency audits (`pip-audit`, `dotnet list package --vulnerable`), SAST and Secret Detection. A security gate fails the pipeline on any detected secret and on SAST findings rated High or above ([ADR-0012](docs/adr/0012-ci-quality-and-security-gates.md)). New CVEs in dependencies are reported by Renovate's vulnerability alerts as fix merge requests.
+- Every merge request must pass CI: tests with coverage gates, dependency audits (`pip-audit`, `dotnet list package --vulnerable`), SAST, Secret Detection and IaC scanning (Terraform, Dockerfiles, compose). A security gate fails the pipeline on any detected secret and on SAST or IaC findings rated High or above; accepted IaC findings are marked in the code with their reason ([ADR-0012](docs/adr/0012-ci-quality-and-security-gates.md)). New CVEs in dependencies are reported by Renovate's vulnerability alerts as fix merge requests.
 
 ## Verifying an image
 
 Released images are in this project's container registry, tagged with the version. A valid signature proves that the image was built by this project's pipeline on `main`:
 
 ```bash
-image=registry.gitlab.com/clenkasoft/secure-llm-gateway/gateway:v0.6.0   # or .../guardrails:v0.6.0
+image=registry.gitlab.com/clenkasoft/secure-llm-gateway/gateway:v0.7.0   # or .../guardrails:v0.7.0
 identity='https://gitlab.com/clenkasoft/secure-llm-gateway//.gitlab-ci.yml@refs/heads/main'
 
 cosign verify "$image" \
@@ -40,12 +43,17 @@ The registry is private until the project becomes public (v1.0); until then, pul
 - Phone numbers are detected only with a phone-specific signal (`+`, a leading trunk `0`, an area code in parentheses, or the North American `555-123-4567` layout). Plain digit runs are not treated as phone numbers, to avoid flagging order numbers and references.
 - Prompt-injection detection is heuristic and can be bypassed; it reduces risk, it does not eliminate it. Downstream systems must not grant LLM output elevated trust.
 - Rate limits and token budgets are held in memory per gateway replica: with N replicas a client can get up to N times its allowance, and a restart resets budget usage. A shared store (e.g. Redis) behind the same interfaces is the documented next step.
-- Per-IP rate limiting of unauthenticated requests needs the real client address. Behind a reverse proxy, forwarded headers must be configured (planned with the Azure infrastructure); until then all such requests share one bucket.
-- API keys are bearer credentials: whoever holds a key can use it until it is removed from configuration. Rotating the pepper invalidates all keys ([ADR-0011](docs/adr/0011-api-key-authentication.md)).
+- Per-IP rate limiting of unauthenticated requests needs the real client address. The gateway reads `X-Forwarded-For` only from configured proxy networks (in Azure: the apps' subnet), and only the entry the proxy added. Behind another proxy that is not configured, all such requests share the proxy's bucket.
+- API keys are bearer credentials: whoever holds a key can use it until it is removed from configuration. Rotating the pepper invalidates all keys ([ADR-0011](docs/adr/0011-api-key-authentication.md)). In Azure a changed key or pepper takes effect only after the gateway restarts.
 - SAST (Semgrep) cannot fully parse C# 12 primary constructors; a few declarations are only partly analysed. The .NET analyzers in the build cover C# with the real compiler.
 - Secret Detection scans each merge request's commits, not the whole history. A full-history scan is part of the release checklist before the repository is made public.
 - There is no scheduled re-scan. New CVEs in transitive NuGet packages and in the OS packages of released images surface at the next pipeline (any merge request or base-image update), not when they are published ([ADR-0013](docs/adr/0013-container-images-and-supply-chain.md)).
 - The container scan ignores vulnerabilities without an available fix; they are listed in the scanner output and the SBOM, but do not fail the pipeline.
 - Signatures are recorded in Sigstore's public transparency log: the project path, branch, commit and pipeline ID of each signed image are public.
+- Azure Container Apps has no security context: a read-only root file system and dropped capabilities cannot be enforced there. Both images run as numeric non-root users and write nothing, but the platform does not guarantee it.
+- The outbound rules use Azure service tags, which cover a whole service: `Storage.WestEurope` includes other customers' storage accounts. The rules keep out the open internet; they are not a complete exfiltration barrier. That would need private endpoints (registry Premium tier) and a firewall.
+- Whoever can deploy to `main` can run code with the apps' identity and therefore read the gateway's secrets. Branch protection and the manual apply limit this; Key Vault's audit log records every read.
+- There is no tear-down job yet: platform and apps share one Terraform state, so a CI destroy would also remove the registry the pipeline deploys from. A split into separate layers is planned (v0.7.1).
+- Pipeline logs show Azure identifiers (tenant, subscription, client ID). They are not secrets; job logs will be restricted to project members before the project becomes public.
 
 A STRIDE threat model and an OWASP Top 10 for LLM Applications mapping will be added under `docs/`.
