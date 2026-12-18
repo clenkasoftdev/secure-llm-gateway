@@ -26,24 +26,29 @@ infra/
 | Resource group | Contents | Managed by |
 |---|---|---|
 | `rg-slg-tfstate` | Terraform state (storage account, container `tfstate`), identity `id-slg-deploy` and its GitLab trust | `bootstrap.sh`, protected by a delete lock |
-| `rg-slg-prod` | Everything the services run on; identity `id-slg-runtime` | resources: Terraform (pipeline); group, identity, roles: `bootstrap.sh` |
+| `rg-slg-prod-platform` | Platform: network, registry, Key Vault, logs, Container Apps environment; identity `id-slg-runtime` | resources: Terraform (pipeline); group, identity, roles: `bootstrap.sh` |
+| `rg-slg-prod-apps` | The two container apps | resources: Terraform (pipeline); group and roles: `bootstrap.sh` |
+
+*Migration in progress (#11, ADR-0015):* until the Terraform split lands, v0.7.0 still runs in the former single group `rg-slg-prod`, which is then deleted.
 
 | Identity | Used by | Roles |
 |---|---|---|
-| `id-slg-deploy` | GitLab pipeline on `main` | `Contributor` and `AcrPush` on `rg-slg-prod`; `Storage Blob Data Contributor` on the state container. **No** right to assign roles. |
-| `id-slg-runtime` | both container apps | `AcrPull` and `Key Vault Secrets User` on `rg-slg-prod` |
-| you | setting secrets | `Key Vault Secrets Officer` on `rg-slg-prod` (in addition to Owner) |
+| `id-slg-deploy` | GitLab pipeline on `main` | `Contributor` on `rg-slg-prod-platform` and `rg-slg-prod-apps`; `AcrPush` on `rg-slg-prod-platform`; `Storage Blob Data Contributor` on the state container. **No** right to assign roles. |
+| `id-slg-runtime` | both container apps | `AcrPull` and `Key Vault Secrets User` on `rg-slg-prod-platform` |
+| you | setting secrets | `Key Vault Secrets Officer` on `rg-slg-prod-platform` (in addition to Owner) |
 
-All role assignments are made once by the bootstrap. The pipeline can change resources in `rg-slg-prod`, but cannot grant itself or anyone else access.
+All role assignments are made once by the bootstrap. The pipeline can change resources in both groups, but cannot grant itself or anyone else access.
 
-Built-in Azure Policies with effect **Deny** on `rg-slg-prod` stop the pipeline from weakening settings it could otherwise change as `Contributor`. It cannot remove them: policy assignments need rights it does not have.
+Built-in Azure Policies with effect **Deny** stop the pipeline from weakening settings it could otherwise change as `Contributor`. It cannot remove them: policy assignments need rights it does not have.
 
 | Assignment | Rejects |
 |---|---|
 | `deny-acr-admin-user` | a container registry with the admin account (a static password) enabled |
 | `deny-acr-anonymous` | anonymous pulls from the registry |
 | `deny-kv-access-pol` | a Key Vault using access policies instead of RBAC (with access policies, `Contributor` could grant itself secret access) |
-| `deny-ca-no-identity` | a container app without a managed identity |
+| `deny-ca-no-identity` | a container app without a managed identity (on both groups) |
+
+The first three are assigned on `rg-slg-prod-platform`, where registry and Key Vault live.
 
 ## Bootstrap (once)
 

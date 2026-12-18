@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# One-time Azure bootstrap for secure-llm-gateway (ADR-0014).
+# One-time Azure bootstrap for secure-llm-gateway (ADR-0014, ADR-0015).
 #
 # Creates what the pipeline cannot create for itself: the resource groups, the Terraform state
 # storage, the two managed identities, the GitLab trust (federated credential) and all role
 # assignments. Everything else is Terraform, run by the pipeline.
+#
+# Three resource groups, one per lifecycle (ADR-0015):
+#   rg-slg-tfstate        state and deploy identity; outlives everything, delete lock
+#   rg-slg-prod-platform  platform: network, registry, Key Vault, logs, environment, runtime identity
+#   rg-slg-prod-apps      the container apps; disposable, the only layer the pipeline tears down
 #
 # Run once, in WSL, signed in with an Owner of the subscription, after gitlab-oidc-subject.sh
 # (which switches GitLab to the immutable subject and prints the project ID):
@@ -11,6 +16,7 @@
 #   bash infra/bootstrap/bootstrap.sh <subscription-id> <gitlab-project-id>
 #
 # Idempotent: running it again changes nothing that already exists and prints the same values.
+# After a change to this script (e.g. a new resource group), simply run it again.
 # No secret is created or printed: GitLab authenticates with short-lived OIDC tokens.
 set -euo pipefail
 
@@ -20,8 +26,9 @@ case "$project_id" in ''|*[!0-9]*) echo "GitLab project ID must be a number: $pr
 
 # ---- Names and trust ------------------------------------------------------------------------
 location="westeurope"
-state_rg="rg-slg-tfstate"          # state + deploy identity; survives "terraform destroy"
-app_rg="rg-slg-prod"               # everything Terraform manages; the deploy identity's scope
+state_rg="rg-slg-tfstate"          # state + deploy identity; never managed by Terraform
+platform_rg="rg-slg-prod-platform" # platform layer (infra/platform) and the runtime identity
+apps_rg="rg-slg-prod-apps"         # app layer (infra/apps): the two container apps
 deploy_identity="id-slg-deploy"    # used by the pipeline (plan/apply)
 runtime_identity="id-slg-runtime"  # used by the container apps (pull images, read secrets)
 state_container="tfstate"
@@ -69,9 +76,11 @@ done
 
 # ---- Resource groups ------------------------------------------------------------------------
 log "resource groups"
-az group create --name "$state_rg" --location "$location" --output none
-az group create --name "$app_rg" --location "$location" --output none
-app_rg_id="$(az group show --name "$app_rg" --query id -o tsv)"
+for rg in "$state_rg" "$platform_rg" "$apps_rg"; do
+  az group create --name "$rg" --location "$location" --output none
+done
+platform_rg_id="$(az group show --name "$platform_rg" --query id -o tsv)"
+apps_rg_id="$(az group show --name "$apps_rg" --query id -o tsv)"
 
 # ---- Terraform state storage ----------------------------------------------------------------
 # No account keys (Entra ID only), no public blobs, TLS 1.2+. Versioning and soft delete:
@@ -95,10 +104,12 @@ container_id="$(az storage account show --name "$state_account" --resource-group
 # ---- Identities -----------------------------------------------------------------------------
 log "managed identities"
 az identity create --name "$deploy_identity" --resource-group "$state_rg" --location "$location" --output none
-az identity create --name "$runtime_identity" --resource-group "$app_rg" --location "$location" --output none
+# The runtime identity belongs to the platform: tearing down the apps must not delete it, or its
+# role assignments would go with it and only an Owner could restore them.
+az identity create --name "$runtime_identity" --resource-group "$platform_rg" --location "$location" --output none
 deploy_client="$(az identity show --name "$deploy_identity" --resource-group "$state_rg" --query clientId -o tsv)"
 deploy_principal="$(az identity show --name "$deploy_identity" --resource-group "$state_rg" --query principalId -o tsv)"
-runtime_principal="$(az identity show --name "$runtime_identity" --resource-group "$app_rg" --query principalId -o tsv)"
+runtime_principal="$(az identity show --name "$runtime_identity" --resource-group "$platform_rg" --query principalId -o tsv)"
 
 # ---- GitLab trust ---------------------------------------------------------------------------
 existing_subject="$(az identity federated-credential show --name gitlab-main \
@@ -117,30 +128,39 @@ fi
 # ---- Role assignments -----------------------------------------------------------------------
 # Assigned here, by an Owner, so the deploy identity needs no right to assign roles itself:
 # a stolen pipeline token can change the app's resources, but cannot grant anyone anything.
-# Scope is the app resource group; it contains only this project's resources.
-assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$app_rg_id"
-assign "$deploy_principal"  ServicePrincipal "AcrPush"                       "$app_rg_id"
+# Scopes are this project's resource groups; they contain nothing else.
+#
+# Deploy identity: Contributor on both layers. On the platform this also covers what an app in
+# the apps group needs from there: joining the environment and attaching the runtime identity
+# (Microsoft.App/managedEnvironments/join/action, .../userAssignedIdentities/assign/action).
+assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$platform_rg_id"
+assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$apps_rg_id"
+assign "$deploy_principal"  ServicePrincipal "AcrPush"                       "$platform_rg_id"
 assign "$deploy_principal"  ServicePrincipal "Storage Blob Data Contributor" "$container_id"
-assign "$runtime_principal" ServicePrincipal "AcrPull"                       "$app_rg_id"
-assign "$runtime_principal" ServicePrincipal "Key Vault Secrets User"        "$app_rg_id"
+# Runtime identity: only on the platform, where the registry and Key Vault are.
+assign "$runtime_principal" ServicePrincipal "AcrPull"                       "$platform_rg_id"
+assign "$runtime_principal" ServicePrincipal "Key Vault Secrets User"        "$platform_rg_id"
 # You: to set the pepper and API key hashes in Key Vault (Owner alone cannot read or write secrets).
-assign "$me"                User             "Key Vault Secrets Officer"     "$app_rg_id"
+assign "$me"                User             "Key Vault Secrets Officer"     "$platform_rg_id"
 
 # ---- Azure Policy: settings the pipeline must not weaken ------------------------------------
 # Contributor may change resource settings. These built-in policies, with effect Deny, reject
 # any request that would weaken them, also from Terraform. The deploy identity cannot remove
 # a policy assignment (Contributor excludes Microsoft.Authorization writes).
-policy() {  # policy <assignment-name> <built-in definition ID> <description>
-  if ! az policy assignment show --name "$1" --scope "$app_rg_id" --output none 2>/dev/null; then
-    log "policy $1"
-    az policy assignment create --name "$1" --display-name "$3" --scope "$app_rg_id" \
-      --policy "$2" --params '{"effect": {"value": "Deny"}}' --output none
+# Assignment names are unique per scope, so the same name can exist on both groups.
+policy() {  # policy <scope> <assignment-name> <built-in definition ID> <description>
+  if ! az policy assignment show --name "$2" --scope "$1" --output none 2>/dev/null; then
+    log "policy $2 on ${1##*/}"
+    az policy assignment create --name "$2" --display-name "$4" --scope "$1" \
+      --policy "$3" --params '{"effect": {"value": "Deny"}}' --output none
   fi
 }
-policy deny-acr-admin-user  dc921057-6b28-4fbe-9b83-f7bec05db6c2 "Container registries: local admin account disabled"
-policy deny-acr-anonymous   9f2dea28-e834-476c-99c5-3507b4728395 "Container registries: anonymous pull disabled"
-policy deny-kv-access-pol   12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5 "Key Vault: RBAC permission model only"
-policy deny-ca-no-identity  b874ab2d-72dd-47f1-8cb5-4a306478a4e7 "Container Apps: managed identity required"
+policy "$platform_rg_id" deny-acr-admin-user  dc921057-6b28-4fbe-9b83-f7bec05db6c2 "Container registries: local admin account disabled"
+policy "$platform_rg_id" deny-acr-anonymous   9f2dea28-e834-476c-99c5-3507b4728395 "Container registries: anonymous pull disabled"
+policy "$platform_rg_id" deny-kv-access-pol   12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5 "Key Vault: RBAC permission model only"
+# Where the apps live. Kept on the platform group too: no app should appear there without one.
+policy "$apps_rg_id"     deny-ca-no-identity  b874ab2d-72dd-47f1-8cb5-4a306478a4e7 "Container Apps: managed identity required"
+policy "$platform_rg_id" deny-ca-no-identity  b874ab2d-72dd-47f1-8cb5-4a306478a4e7 "Container Apps: managed identity required"
 
 # ---- Protect the state ----------------------------------------------------------------------
 # Nobody deletes the state or the deploy identity by accident. Remove the lock deliberately
