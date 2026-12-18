@@ -1,25 +1,30 @@
 # Infrastructure (Azure)
 
-Terraform for the Azure deployment of both services ([ADR-0014](../docs/adr/0014-azure-container-apps-deployment.md)). The pipeline deploys from `main` without any stored Azure credential: GitLab issues a short-lived OIDC token, Entra ID exchanges it for an access token of the managed identity `id-slg-deploy` ([ADR-0008](../docs/adr/0008-keyless-deploy-gitlab-oidc.md)).
+Terraform for the Azure deployment of both services ([ADR-0014](../docs/adr/0014-azure-container-apps-deployment.md)), in two layers with their own state and resource group ([ADR-0015](../docs/adr/0015-platform-and-app-layers.md)). The pipeline deploys from `main` without any stored Azure credential: GitLab issues a short-lived OIDC token, Entra ID exchanges it for an access token of the managed identity `id-slg-deploy` ([ADR-0008](../docs/adr/0008-keyless-deploy-gitlab-oidc.md)).
 
 ```
 infra/
 ├── bootstrap/
 │   ├── gitlab-oidc-subject.sh   # once: GitLab ID tokens with an immutable subject
-│   └── bootstrap.sh             # once: Azure setup by a subscription Owner
+│   └── bootstrap.sh             # Azure setup by a subscription Owner (idempotent)
 ├── tools/
 │   └── azure-key.sh             # the gateway's pepper and API key into Key Vault
-├── versions.tf, providers.tf    # Terraform and azurerm versions, state backend, provider settings
-├── main.tf, variables.tf        # lookups of what the bootstrap created, names, inputs
-├── network.tf                   # VNet, delegated subnet, NSG with the outbound allow list
-├── registry.tf                  # Azure Container Registry (Basic)
-├── keyvault.tf                  # Key Vault (RBAC) and its audit log
-├── monitoring.tf                # Log Analytics workspace
-├── environment.tf               # Container Apps environment and its logs
-├── apps.tf                      # the two container apps: gateway (public), guardrails (internal)
-├── outputs.tf
-└── .terraform.lock.hcl          # exact provider version and hashes
+├── platform/                    # long-lived: everything the apps run on (state platform.tfstate)
+│   ├── versions.tf, providers.tf, main.tf, variables.tf, outputs.tf
+│   ├── network.tf               # VNet, delegated subnet, NSG with the outbound allow list
+│   ├── registry.tf              # Azure Container Registry (Basic)
+│   ├── keyvault.tf              # Key Vault (RBAC) and its audit log
+│   ├── monitoring.tf            # Log Analytics workspace
+│   ├── environment.tf           # Container Apps environment and its logs
+│   └── .terraform.lock.hcl      # exact provider version and hashes
+└── apps/                        # disposable: the two container apps (state apps.tfstate)
+    ├── versions.tf, providers.tf, variables.tf, outputs.tf
+    ├── main.tf                  # finds the platform by name, never reads its state
+    ├── apps.tf                  # gateway (public) and guardrails (internal)
+    └── .terraform.lock.hcl
 ```
+
+Step-by-step instructions for building everything from zero, tearing it down and rebuilding parts: [docs/runbooks/azure-from-scratch.md](../docs/runbooks/azure-from-scratch.md).
 
 ## What lives where
 
@@ -29,7 +34,7 @@ infra/
 | `rg-slg-prod-platform` | Platform: network, registry, Key Vault, logs, Container Apps environment; identity `id-slg-runtime` | resources: Terraform (pipeline); group, identity, roles: `bootstrap.sh` |
 | `rg-slg-prod-apps` | The two container apps | resources: Terraform (pipeline); group and roles: `bootstrap.sh` |
 
-*Migration in progress (#11, ADR-0015):* until the Terraform split lands, v0.7.0 still runs in the former single group `rg-slg-prod`, which is then deleted.
+Platform resources carry `prevent_destroy`: registry, Key Vault, workspace and environment. A change that would delete or replace one of them stops the plan instead. The apps find the platform by its resource names (environment, subnet, the one registry and the one vault in the platform group), not by reading its Terraform state.
 
 | Identity | Used by | Roles |
 |---|---|---|
@@ -50,7 +55,7 @@ Built-in Azure Policies with effect **Deny** stop the pipeline from weakening se
 
 The first three are assigned on `rg-slg-prod-platform`, where registry and Key Vault live.
 
-## Bootstrap (once)
+## Bootstrap
 
 Prerequisites: Azure CLI, `curl` and `python3`, an account that is Owner of the subscription and Maintainer or Owner of the GitLab project. In WSL:
 
@@ -79,7 +84,7 @@ The script is idempotent; running it again changes nothing that already exists. 
 | `AZURE_CLIENT_ID` | client ID of `id-slg-deploy` |
 | `TF_STATE_ACCOUNT` | storage account holding the Terraform state |
 
-After the first `infra-apply`, one more, from its output `registry_login_server` (same settings):
+After the first `platform-apply`, one more, from its output `registry_login_server` (same settings). It changes only when the platform is rebuilt in a new resource group:
 
 | Variable | Meaning |
 |---|---|
@@ -90,25 +95,29 @@ After the first `infra-apply`, one more, from its output `registry_login_server`
 - **Resource providers** registered on the subscription (`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.KeyVault`, `Microsoft.Network`, …): the deploy identity has no subscription-wide rights to do that itself.
 - **State storage** without account keys (Entra ID only), without public blob access, TLS 1.2 minimum, with versioning and 30 days of soft delete.
 - **`id-slg-deploy`** with one federated credential: issuer `https://gitlab.com`, subject `project_id:<id>:ref_type:branch:ref:main`, audience `api://AzureADTokenExchange`. Only pipelines on `main` of this project can use it; merge request pipelines never get an Azure token.
-- **`id-slg-runtime`** for the apps, the role assignments and the policy assignments listed above.
+- **The resource groups** `rg-slg-prod-platform` and `rg-slg-prod-apps`. They are not managed by Terraform: the deploy identity has no subscription-wide rights to create them.
+- **`id-slg-runtime`** for the apps, in the platform group, so that tearing down the apps keeps it and its roles; the role assignments and the policy assignments listed above.
 - **A `CanNotDelete` lock** on `rg-slg-tfstate`.
 
 ## Pipeline
 
 | Job | When | Azure access | What it does |
 |---|---|---|---|
-| `infra-check` | merge requests that touch `infra/` or the CI file, and `main` | none | `terraform fmt -check`, `init -backend=false`, `validate` |
-| `publish-*-image` | every `main` pipeline, after signing | `id-slg-deploy` via OIDC (`AcrPush`) | verifies the signature, copies image, signature and SBOM attestation by digest to ACR, verifies there again |
-| `infra-plan` | every `main` pipeline | `id-slg-deploy` via OIDC | plan against the real state, with the images just published (by digest); saved as an artifact (Developer access only, 1 day) |
-| `infra-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan; needs the security gate to have passed; then checks that a new plan is empty and that the gateway's public `/healthz` answers |
+| `infra-check` | merge requests that touch `infra/` or the CI file, and `main` | none | `terraform fmt -check`; `init -backend=false` and `validate` for both layers |
+| `platform-plan` | every `main` pipeline | `id-slg-deploy` via OIDC | plan of the platform against its real state; saved as an artifact (Developer access only, 1 day) |
+| `platform-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan after the security gate; then checks that a new plan is empty |
+| `publish-*-image` | every `main` pipeline, after signing | `id-slg-deploy` via OIDC (`AcrPush`) | verifies the signature, copies image, signature and SBOM attestation by digest to the registry in `AZURE_REGISTRY`, verifies there again |
+| `apps-plan` | every `main` pipeline, after publishing | `id-slg-deploy` via OIDC | plan of the apps with the images just published (by digest); saved as an artifact |
+| `apps-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan after the security gate; then checks that a new plan is empty and that the gateway's public `/healthz` answers |
+| `apps-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes the two apps, nothing else; refuses unless started with the variable `CONFIRM_DESTROY=destroy` |
 
-The approval is the manual start of `infra-apply`: read the plan in the log of `infra-plan` first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.
+The approval is the manual start of an apply: read the plan in the log of the matching plan job first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.
 
-There is no tear-down job: see [Stopping and tearing down](#stopping-and-tearing-down).
+The two layers are independent in the pipeline: `apps-plan` does not wait for `platform-apply`, so a normal release needs one approval, not two. When both layers change in the same pipeline, or on the first build, apply the platform first and then retry `apps-plan`.
 
 ## Secrets for the gateway
 
-Terraform creates the vault, never its contents. After the first `infra-apply`, in WSL:
+Terraform creates the vault, never its contents. After the first `platform-apply`, in WSL:
 
 ```bash
 eval "$(bash infra/tools/azure-key.sh)"        # client ID "local-dev"; $KEY is set in this shell
@@ -122,9 +131,11 @@ No Terraform installation needed; Docker in WSL runs the same version as CI:
 
 ```bash
 tf() { docker run --rm -v "$PWD/infra":/w -w /w -e CHECKPOINT_DISABLE=1 hashicorp/terraform:1.17.3 "$@"; }
-tf providers lock -platform=linux_amd64   # after a provider version change: refresh .terraform.lock.hcl
-tf fmt -recursive                          # format
-tf init -backend=false && tf validate      # what infra-check runs
+tf fmt -recursive                                                      # format both layers
+tf -chdir=platform init -backend=false && tf -chdir=platform validate  # what infra-check runs,
+tf -chdir=apps init -backend=false && tf -chdir=apps validate          # once per layer
+tf -chdir=platform providers lock -platform=linux_amd64                # after a provider version change,
+tf -chdir=apps providers lock -platform=linux_amd64                    # in both layers
 ```
 
 Plans and applies only run in the pipeline: locally you have no access to the state, on purpose.
@@ -139,26 +150,12 @@ az lock delete --name protect-state --resource-group rg-slg-tfstate
 bash infra/bootstrap/bootstrap.sh <subscription-id> <gitlab-project-id>   # puts the lock back
 ```
 
-To remove everything: tear down `rg-slg-prod` as described below, then delete the lock and `rg-slg-tfstate`.
+To remove everything: see the runbook, *Tear down everything*.
 
 ## Stopping and tearing down
 
-There is no tear-down job in the pipeline. Platform and apps share one Terraform state, so `terraform destroy` would also remove the container registry, and the next pipeline could not publish its images and therefore not redeploy. Separating the two is planned in [#11](https://gitlab.com/clenkasoft/secure-llm-gateway/-/issues/11) (ADR-0014, *Tear-down*).
-
 **Day to day there is nothing to stop.** Both apps scale to zero replicas when idle, and the environment on the Consumption plan costs nothing without replicas. The fixed cost is the registry.
 
-**Taking the public endpoint offline**, e.g. during an incident (as Owner, in WSL):
-
-```bash
-az containerapp ingress disable --name gateway --resource-group rg-slg-prod
-```
-
-The next `infra-plan` shows the ingress as a change, and `infra-apply` restores it.
-
-**Complete tear-down** (as Owner; untested, done by hand on purpose):
-
-```bash
-az group delete --name rg-slg-prod     # all resources, id-slg-runtime, its roles and the policy assignments
-```
-
-Afterwards Key Vault is soft-deleted, and purge protection keeps its name reserved for 90 days; the Log Analytics workspace is soft-deleted for 14 days. To rebuild: run `bootstrap.sh` again (resource group, identity, roles, policies), recover the vault with its secrets (`az keyvault recover --name <vault>`: the deploy identity has no rights on deleted vaults, which live at subscription scope), then run a `main` pipeline and its `infra-apply`. Terraform's state still lists the deleted resources; the plan notices they are gone and creates them again. The environment gets a new default domain, so the gateway's URL changes.
+- **Remove the apps:** pipeline job `apps-destroy` with `CONFIRM_DESTROY=destroy`. Registry, vault, network and environment stay, so the next pipeline's `apps-apply` brings them back under the same URL.
+- **Take the public endpoint offline quickly**, e.g. during an incident (as Owner, in WSL): `az containerapp ingress disable --name gateway --resource-group rg-slg-prod-apps`. The next `apps-plan` shows the ingress as a change, and `apps-apply` restores it.
+- **Remove the platform:** not from the pipeline; an Owner action in the runbook. The Key Vault cannot be deleted for good for 90 days, and before a rebuild an Owner recovers it, secrets included (the deploy identity has no rights on deleted vaults).

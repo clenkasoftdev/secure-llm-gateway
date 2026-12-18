@@ -4,8 +4,13 @@
 resource "azurerm_container_registry" "main" {
   name                = "crslg${local.suffix}"
   location            = var.location
-  resource_group_name = data.azurerm_resource_group.app.name
+  resource_group_name = data.azurerm_resource_group.platform.name
   sku                 = "Basic"
   admin_enabled       = false
   tags                = local.tags
+
+  # The publish jobs copy every release here; without it the pipeline cannot deploy (ADR-0015).
+  lifecycle {
+    prevent_destroy = true
+  }
 }

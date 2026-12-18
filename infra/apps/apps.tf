@@ -1,4 +1,5 @@
-# The two services as Container Apps (ADR-0014).
+# The two services as Container Apps (ADR-0014): the app layer (ADR-0015). Everything they run on
+# comes from the platform layer (infra/platform) and is only read here (main.tf).
 #   gateway     external HTTPS ingress, secrets from Key Vault as files in /run/secrets
 #   guardrails  internal ingress only: reachable from apps in this environment, not from outside
 # Both: images by digest from ACR, pulled with id-slg-runtime; scale to zero; single revision.
@@ -21,13 +22,13 @@ locals {
 
   # Internal FQDN of guardrails. HTTPS, not http://guardrails: with insecure connections off, the
   # environment redirects HTTP to HTTPS, and HttpClient would turn the redirected POST into a GET.
-  guardrails_url = "https://guardrails.internal.${azurerm_container_app_environment.main.default_domain}/"
+  guardrails_url = "https://guardrails.internal.${data.azurerm_container_app_environment.main.default_domain}/"
 }
 
 resource "azurerm_container_app" "guardrails" {
   name                         = "guardrails"
-  container_app_environment_id = azurerm_container_app_environment.main.id
-  resource_group_name          = data.azurerm_resource_group.app.name
+  container_app_environment_id = data.azurerm_container_app_environment.main.id
+  resource_group_name          = data.azurerm_resource_group.apps.name
   revision_mode                = "Single"
   workload_profile_name        = "Consumption"
   tags                         = local.tags
@@ -38,7 +39,7 @@ resource "azurerm_container_app" "guardrails" {
   }
 
   registry {
-    server   = azurerm_container_registry.main.login_server
+    server   = data.azurerm_container_registry.main.login_server
     identity = data.azurerm_user_assigned_identity.runtime.id
   }
 
@@ -91,8 +92,8 @@ resource "azurerm_container_app" "guardrails" {
 
 resource "azurerm_container_app" "gateway" {
   name                         = "gateway"
-  container_app_environment_id = azurerm_container_app_environment.main.id
-  resource_group_name          = data.azurerm_resource_group.app.name
+  container_app_environment_id = data.azurerm_container_app_environment.main.id
+  resource_group_name          = data.azurerm_resource_group.apps.name
   revision_mode                = "Single"
   workload_profile_name        = "Consumption"
   tags                         = local.tags
@@ -103,7 +104,7 @@ resource "azurerm_container_app" "gateway" {
   }
 
   registry {
-    server   = azurerm_container_registry.main.login_server
+    server   = data.azurerm_container_registry.main.login_server
     identity = data.azurerm_user_assigned_identity.runtime.id
   }
 
@@ -111,7 +112,7 @@ resource "azurerm_container_app" "gateway" {
     for_each = toset(local.gateway_secrets)
     content {
       name                = secret.value
-      key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/${secret.value}"
+      key_vault_secret_id = "${data.azurerm_key_vault.main.vault_uri}secrets/${secret.value}"
       identity            = data.azurerm_user_assigned_identity.runtime.id
     }
   }
@@ -170,7 +171,7 @@ resource "azurerm_container_app" "gateway" {
       # The environment's proxy runs in the apps subnet: trust X-Forwarded-For from there only.
       env {
         name  = "ForwardedHeaders__KnownNetworks__0"
-        value = var.apps_subnet_prefix
+        value = local.apps_subnet_prefix
       }
 
       startup_probe {

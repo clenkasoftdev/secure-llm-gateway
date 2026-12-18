@@ -4,7 +4,7 @@
 resource "azurerm_key_vault" "main" {
   name                = "kv-slg-${local.suffix}"
   location            = var.location
-  resource_group_name = data.azurerm_resource_group.app.name
+  resource_group_name = data.azurerm_resource_group.platform.name
   tenant_id           = data.azurerm_client_config.current.tenant_id
   sku_name            = "standard"
 
@@ -13,9 +13,8 @@ resource "azurerm_key_vault" "main" {
   rbac_authorization_enabled = true
 
   # Soft delete keeps a deleted vault and its secrets for 90 days; purge protection guarantees it:
-  # nobody, not even an Owner, can delete them for good before that. A destroyed vault is
-  # recovered, secrets included, by the next apply (provider setting in providers.tf), so the
-  # destroy/apply cycle keeps working. Cannot be switched off again once on.
+  # nobody, not even an Owner, can delete them for good before that, and the name stays reserved
+  # for that time. Cannot be switched off again once on.
   soft_delete_retention_days = 90
   purge_protection_enabled   = true
 
@@ -31,6 +30,11 @@ resource "azurerm_key_vault" "main" {
   }
 
   tags = local.tags
+
+  # Deleting it would take the secrets and, with purge protection, block its name for 90 days.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # Every access to the vault (who read which secret, when) goes to Log Analytics. The counterpart

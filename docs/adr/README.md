@@ -16,6 +16,7 @@ Format: lightweight [MADR](https://adr.github.io/madr/). One decision per file, 
 | [0011](0011-api-key-authentication.md) | API keys as prefixed random tokens, stored as peppered HMAC | Accepted |
 | [0012](0012-ci-quality-and-security-gates.md) | CI quality and security gates on the GitLab Free tier | Accepted |
 | [0013](0013-container-images-and-supply-chain.md) | Container images and supply chain | Accepted |
-| [0014](0014-azure-container-apps-deployment.md) | Deployment to Azure Container Apps | Proposed |
+| [0014](0014-azure-container-apps-deployment.md) | Deployment to Azure Container Apps | Accepted, partly superseded by 0015 |
+| [0015](0015-platform-and-app-layers.md) | Platform and app layers | Proposed |
 
 New ADRs: copy [`template.md`](template.md).

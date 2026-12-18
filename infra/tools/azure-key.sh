@@ -24,7 +24,7 @@ set -euo pipefail
 umask 077
 export AZURE_CORE_COLLECT_TELEMETRY=no
 
-resource_group="rg-slg-prod"
+resource_group="rg-slg-prod-platform"
 client_id="local-dev"
 rotate_pepper=false
 ip=""

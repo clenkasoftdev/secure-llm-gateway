@@ -1,0 +1,14 @@
+output "registry_login_server" {
+  description = "Login server of the container registry: the CI variable AZURE_REGISTRY."
+  value       = azurerm_container_registry.main.login_server
+}
+
+output "key_vault_name" {
+  description = "Name of the Key Vault; infra/tools/azure-key.sh sets the gateway's secrets here."
+  value       = azurerm_key_vault.main.name
+}
+
+output "environment_default_domain" {
+  description = "Default domain of the Container Apps environment; the gateway's URL is https://gateway.<this>."
+  value       = azurerm_container_app_environment.main.default_domain
+}
