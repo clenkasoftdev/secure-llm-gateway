@@ -1,6 +1,6 @@
 """Fail the pipeline on security findings.
 
-GitLab's SAST, Secret Detection and Container Scanning jobs only *report*: they pass even when
+GitLab's SAST, IaC scanning, Secret Detection and Container Scanning jobs only *report*: they pass even when
 they find something, and on the Free tier there is no merge request widget showing the results.
 This gate reads their JSON reports and turns findings into a failed job, so a finding blocks
 the merge.
@@ -8,11 +8,14 @@ the merge.
 Policy:
   - Secret Detection: every finding fails. A committed secret is compromised, whatever its severity.
   - SAST: findings at or above SAST_FAIL_SEVERITY (default: High) fail; lower ones are listed only.
+  - IaC scanning (KICS: Terraform, Dockerfiles, compose): findings at or above IAC_FAIL_SEVERITY
+    (default: High) fail. Accepted findings are marked in the code itself (kics-scan ignore
+    comments with a reason) and so never reach the report.
   - Container Scanning: findings at or above CONTAINER_FAIL_SEVERITY (default: High) fail. The
     scanner runs with CS_IGNORE_UNFIXED, so the reports only contain vulnerabilities that have a
     fix: something we can act on by rebuilding or updating, never a permanent red pipeline.
 
-A missing or unreadable SAST or secret report also fails: a scanner that silently produced
+A missing or unreadable SAST, IaC or secret report also fails: a scanner that silently produced
 nothing must not look like a clean result. Container reports exist only when an image was built
 in this pipeline (an MR that changes no service builds none); every report that exists is checked.
 
@@ -82,14 +85,18 @@ def threshold(variable: str) -> str | None:
 
 def main() -> int:
     sast_threshold = threshold("SAST_FAIL_SEVERITY")
+    iac_threshold = threshold("IAC_FAIL_SEVERITY")
     container_threshold = threshold("CONTAINER_FAIL_SEVERITY")
-    if sast_threshold is None or container_threshold is None:
+    if sast_threshold is None or iac_threshold is None or container_threshold is None:
         return 2
 
     # (report file, lowest severity that fails). "Info" for secrets = every finding fails.
     checks = [
         (Path("gl-secret-detection-report.json"), "Info"),
         (Path("gl-sast-report.json"), sast_threshold),
+        # KICS writes gl-sast-report.json as well; its job renames it (.gitlab-ci.yml), otherwise
+        # one report would silently overwrite the other in this job's working directory.
+        (Path("gl-iac-report.json"), iac_threshold),
     ]
     # One report per scanned image, renamed by its job (gl-container-scanning-<service>.json).
     container_reports = sorted(Path().glob("gl-container-scanning-*.json"))

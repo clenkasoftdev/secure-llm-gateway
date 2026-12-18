@@ -33,7 +33,6 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - **Two managed identities.** `id-slg-deploy` for the pipeline, `id-slg-runtime` for the apps. User-assigned rather than app registrations: no client secret can even exist, and they need no rights in Entra ID itself.
 - **All role assignments are made once by a subscription Owner** (`infra/bootstrap/bootstrap.sh`), not by Terraform. The deploy identity has `Contributor` and `AcrPush` on the app resource group and data access to the state container, but no right to assign roles: a stolen pipeline token can change the app's resources, but cannot grant itself or anyone else further access.
 - **Bootstrap by script, not by Terraform.** The resources the pipeline needs in order to log in and to store its state cannot be created by that pipeline. A short, idempotent `az` script has no state of its own to store and is easy to review.
-
 - **Azure Policy guards what `Contributor` could weaken.** Built-in policies with effect Deny on the app resource group reject a registry with an admin account or anonymous pull, a Key Vault with access policies instead of RBAC (with access policies, `Contributor` could grant itself access to secrets), and container apps without a managed identity. The deploy identity cannot remove policy assignments.
 
 ### State (task 1)
@@ -81,6 +80,12 @@ rg-slg-tfstate: Terraform state, id-slg-deploy (delete lock)
 - **After every apply, the pipeline checks that a new plan is empty** (`plan -detailed-exitcode`) and that the public `/healthz` answers. Found by the first run of task 3b: a diagnostic setting attribute Azure does not keep produced a change in every plan; such perpetual diffs hide real changes and now fail the job.
 - **The plan uses exactly the images published in the same pipeline** (`TF_VAR_*_image` from the publish jobs): what is deployed is what was tested, scanned, signed and copied, by digest.
 
+### IaC scanning (task 4)
+
+- **GitLab's IaC scanner (KICS, Free tier)** checks Terraform, Dockerfiles and `compose.yaml` in every pipeline; the security gate fails on findings at or above `IAC_FAIL_SEVERITY` (High), like SAST.
+- Two pitfalls of the template, handled in the job extensions: it sets stage `test`, which this pipeline does not have, on its base job `iac-sast` (GitLab checks the stage of every job, even one that never runs, so the pipeline would not even be created); and it names its report `gl-sast-report.json` like Semgrep, so in the gate's folder one report would silently replace the other. The base job gets stage `scan`, the IaC report is renamed to `gl-iac-report.json`, and a missing report fails the gate.
+- **Accepted findings are marked in the code**, with a `kics-scan ignore` comment and the reason next to the setting, and listed in the audit table below. No rule is switched off globally: every exception sits where a reviewer reads the code.
+
 ### At team scale
 
 The mechanisms above fit one person who is also the subscription owner. The principles stay the same at team scale (secrets never in Terraform, state, pipeline or logs; only key hashes stored; Key Vault behind a firewall; every access logged); the mechanisms would change:
@@ -105,9 +110,16 @@ Defender for Cloud's default initiative (`SecurityCenterBuiltIn`, audit only) re
 | Container registry: vulnerability assessment (Defender for Containers) | accepted | paid; every image is scanned (Trivy) before it is signed, and only signed images reach the registry. Gap: no re-scan without a rebuild (ADR-0013) |
 | Container registry: private link | accepted | needs the Premium tier (about 50 $ instead of 5 $/month); named above as the step towards a complete egress barrier |
 
-### Planned for the following tasks
+IaC scanning (task 4) reported 28 findings, none at or above High: 2 Medium and 3 Info distinct issues once repeated lines are counted once. All are accepted and marked in the code with a `kics-scan ignore-line` comment and the reason directly above it, so that the report is empty and any new finding stands out:
 
-- **IaC scanning** of the Terraform code (GitLab's KICS-based scanner, available on Free), evaluated by the security gate.
+| Finding (KICS) | Where | Reason |
+|---|---|---|
+| Virtual Network with DDoS Protection Plan disabled | `infra/network.tf` | the same decision as the Defender finding above (cost) |
+| Healthcheck Not Set | `compose.yaml`, guardrails | the image defines a `HEALTHCHECK`, which compose uses; KICS only reads the compose file |
+| Healthcheck Not Set | `compose.yaml`, gateway | the chiseled image has no shell or HTTP client to run a check; Container Apps probes `/healthz` from outside |
+| Healthcheck Instruction Missing | `services/gateway/Dockerfile` | the same reason, in the image itself |
+| Pip install Keeping Cached Packages | `services/guardrails/Dockerfile` | build stage only: the runtime image receives nothing but `/deps`, so no cache can reach it |
+| Apt Get Install Pin Version Not Defined (20 packages), Healthcheck Instruction Missing | `.devcontainer/Dockerfile` | development environment, never deployed; the base image is pinned by digest, and pinning each Debian package would break rebuilds whenever the archive moves on |
 
 ## Alternatives considered
 

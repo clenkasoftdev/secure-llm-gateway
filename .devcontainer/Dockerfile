@@ -8,6 +8,8 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:8e275ae10c1e25bad09a33afd15ae38a96fb8c7b7183b3a158a35d58e4dd46da AS dotnet-sdk
 FROM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
 
+# Development environment, never deployed: no service to health-check.
+# kics-scan ignore-line
 FROM node:26-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff
 
 ARG TZ=Europe/Berlin
@@ -16,6 +18,9 @@ ENV TZ="$TZ"
 ARG CLAUDE_CODE_VERSION
 
 # [B] libicu76 for .NET
+# Development environment, never deployed. The base image is pinned by digest; pinning every
+# Debian package would break rebuilds whenever the archive moves on.
+# kics-scan ignore-line
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git less procps sudo fzf man-db unzip gnupg2 nano jq \
       openssh-client iptables ipset iproute2 dnsutils aggregate nginx libnginx-mod-stream libicu76 \

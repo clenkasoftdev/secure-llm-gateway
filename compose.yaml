@@ -18,6 +18,8 @@ x-hardened: &hardened
   restart: unless-stopped
 
 services:
+  # The image defines a HEALTHCHECK, which compose uses; KICS only reads this file.
+  # kics-scan ignore-line
   guardrails:
     <<: *hardened
     build: services/guardrails
@@ -30,6 +32,9 @@ services:
     mem_limit: 256m
     pids_limit: 64
 
+  # No health check possible: the chiseled image has no shell or HTTP client to run one.
+  # Container Apps probes /healthz from outside (ADR-0013, ADR-0014).
+  # kics-scan ignore-line
   gateway:
     <<: *hardened
     build: services/gateway

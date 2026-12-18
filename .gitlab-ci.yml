@@ -40,12 +40,13 @@ stages:
 # ---------------------------------------------------------------------------
 # Security scanning (GitLab Free tier)
 # ---------------------------------------------------------------------------
-# Both run in EVERY pipeline, whatever changed: a secret can be committed in any file. This also
-# means every MR has a pipeline, which "Pipelines must succeed" needs (a docs-only MR would
-# otherwise have none and could not be merged).
+# These run in EVERY pipeline, whatever changed: a secret or an insecure setting can be committed in
+# any file. This also means every MR has a pipeline, which "Pipelines must succeed" needs (a
+# docs-only MR would otherwise have none and could not be merged).
 include:
   - template: Jobs/SAST.gitlab-ci.yml                 # Semgrep: C# and Python
   - template: Jobs/Secret-Detection.gitlab-ci.yml     # Gitleaks-based, scans the MR's commits
+  - template: Jobs/SAST-IaC.gitlab-ci.yml             # KICS: Terraform, Dockerfiles, compose
   - template: Jobs/Container-Scanning.gitlab-ci.yml   # Trivy: our images; also writes a CycloneDX SBOM
 
 variables:
@@ -53,6 +54,8 @@ variables:
   AST_ENABLE_MR_PIPELINES: "true"
   # Findings at or above this severity fail the security gate (see ci/scripts/security_gate.py).
   SAST_FAIL_SEVERITY: "High"
+  # The same for IaC findings (insecure Terraform, Dockerfile or compose settings).
+  IAC_FAIL_SEVERITY: "High"
   # Semgrep sends anonymised scan metrics unless told not to; nothing leaves CI that need not.
   SAST_SEMGREP_METRICS: "false"
   # Container findings at or above this severity fail the gate. Only fixable ones are reported
@@ -72,6 +75,22 @@ secret_detection:
   artifacts:
     paths:
       - gl-secret-detection-report.json
+
+iac-sast:
+  # Base job of the IaC template; it never runs itself, but GitLab checks its stage too. The
+  # template sets "test", which this pipeline does not have; kics-iac-sast inherits "scan".
+  stage: scan
+
+kics-iac-sast:
+  # KICS names its report gl-sast-report.json, like Semgrep. The gate downloads both into one
+  # folder, where one would silently replace the other; this one gets its own name.
+  after_script:
+    - if [ -f gl-sast-report.json ]; then mv gl-sast-report.json gl-iac-report.json; fi
+  artifacts:
+    paths:
+      - gl-iac-report.json
+    reports:
+      sast: gl-iac-report.json
 
 # On the Free tier the scanners only report and there is no MR security widget, so a finding
 # would pass unnoticed. The gate turns findings into a failed pipeline.
@@ -93,6 +112,9 @@ security-gate:
       artifacts: true
       optional: true
     - job: secret_detection
+      artifacts: true
+      optional: true
+    - job: kics-iac-sast
       artifacts: true
       optional: true
     # Image scans exist only when the image was built in this pipeline.

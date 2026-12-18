@@ -77,3 +77,7 @@ Decisions:
 - **VSTest packages removed** (`Microsoft.NET.Test.Sdk`, `xunit.runner.visualstudio`). xUnit documents them as needed only by VSTest-based runners. If an editor's test explorer still needs VSTest, they can be added back without affecting the MTP runs.
 
 The `JunitXml.TestLogger` pin and its entry under "Alternatives considered" are obsolete; the package is no longer used.
+
+## Update 2026-12-18: IaC scanning
+
+The security gate also evaluates GitLab's IaC scanning (KICS) for Terraform, Dockerfiles and `compose.yaml`: findings at or above `IAC_FAIL_SEVERITY` (default High) fail the pipeline, a missing report fails as well. The scanner's report is renamed to `gl-iac-report.json`, because it would otherwise share Semgrep's file name in the gate's working folder. Accepted findings are marked in the code with a reason (ADR-0014).
