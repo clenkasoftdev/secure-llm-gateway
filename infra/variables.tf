@@ -33,3 +33,23 @@ variable "log_daily_quota_gb" {
   type        = number
   default     = 0.5
 }
+
+variable "gateway_image" {
+  description = "Gateway image in ACR, by digest. Set by the pipeline (TF_VAR_gateway_image from publish-gateway-image)."
+  type        = string
+
+  validation {
+    condition     = can(regex("@sha256:[0-9a-f]{64}$", var.gateway_image))
+    error_message = "gateway_image must reference an image by digest (…@sha256:<64 hex>), never by tag."
+  }
+}
+
+variable "guardrails_image" {
+  description = "Guardrails image in ACR, by digest. Set by the pipeline (TF_VAR_guardrails_image from publish-guardrails-image)."
+  type        = string
+
+  validation {
+    condition     = can(regex("@sha256:[0-9a-f]{64}$", var.guardrails_image))
+    error_message = "guardrails_image must reference an image by digest (…@sha256:<64 hex>), never by tag."
+  }
+}
