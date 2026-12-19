@@ -489,7 +489,7 @@ publish-guardrails-image:
 #   platform-apply  main, manual: applies exactly that saved plan
 #   apps-plan       main: plan of the apps with the images just published, saved as an artifact
 #   apps-apply      main, manual: applies exactly that saved plan, then checks the public endpoint
-#   apps-destroy    main, manual, needs CONFIRM_DESTROY=destroy: removes the two apps only
+#   apps-destroy    main, manual, input confirm=destroy: removes the two apps only
 # The platform has no destroy job: its registry is where every deployment comes from, and its
 # Key Vault cannot be deleted for good anyway (purge protection). Tearing it down is an Owner
 # action (docs/runbooks/azure-from-scratch.md).
@@ -677,11 +677,17 @@ apps-destroy:
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
       when: manual
+  # A second, deliberate step: open the job (its name, not the play button) and set the input
+  # "confirm" to "destroy". A job input, not a variable: the project allows no one to set pipeline
+  # variables, which could override any CI variable. Only those who may run main pipelines see the form.
+  inputs:
+    confirm:
+      default: "no"
+      description: Type destroy to remove the two container apps.
   script:
-    # A second, deliberate step: run the job with the variable CONFIRM_DESTROY=destroy.
     - |
-      if [ "${CONFIRM_DESTROY:-}" != "destroy" ]; then
-        echo "Refusing to destroy: run this job with the variable CONFIRM_DESTROY=destroy."
+      if [ "${{ job.inputs.confirm }}" != "destroy" ]; then
+        echo "Refusing to destroy: run this job with the input confirm = destroy."
         exit 1
       fi
     - *terraform-init-azure
