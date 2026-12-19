@@ -19,7 +19,7 @@ A small, production-grade gateway that sits between business applications and LL
 | Prompt-injection heuristics, input/output size limits | Guardrails |
 | Audit trail with **metadata only** — prompts and completions are never persisted | Gateway |
 | Deployment to Azure Container Apps with Terraform, keyless from the pipeline (GitLab OIDC) | `infra/` |
-| OpenTelemetry traces & metrics across both services *(planned, v0.8.0)* | Both |
+| OpenTelemetry traces, metrics and logs across both services, without message content; Grafana locally, Application Insights in Azure | Both |
 
 ## Architecture
 
@@ -34,7 +34,7 @@ flowchart LR
     end
 
     gw -->|redacted prompt| llm[(LLM provider<br/>Azure OpenAI / Anthropic / Mock)]
-    gw -.->|traces, metrics, audit events| otel[(OpenTelemetry<br/>collector, planned)]
+    gw -.->|traces, metrics, logs<br/>no content| otel[(Grafana locally ·<br/>Application Insights in Azure)]
     gr -.-> otel
 ```
 
@@ -87,6 +87,16 @@ The Mock provider echoes what it received, so the response shows exactly what an
 The `guardrails` section of the response lists finding *types and counts* — never the values. Run `docker compose stop guardrails` and send the request again: the gateway answers `503` and nothing reaches the provider (fail closed). Without the `Authorization` header it answers `401`. `docker compose down` stops everything.
 
 Both containers run as non-root with a read-only file system and no capabilities; guardrails sits on an internal network with no route out, and the API key reaches the gateway as a mounted file, not an environment variable ([ADR-0013](docs/adr/0013-container-images-and-supply-chain.md)).
+
+### Observability
+
+Both services emit OpenTelemetry traces, metrics and logs. Nothing is exported unless a destination is configured; `compose.observability.yaml` adds one, [grafana/otel-lgtm](https://github.com/grafana/docker-otel-lgtm) (a development backend in one container):
+
+```bash
+docker compose -f compose.yaml -f compose.observability.yaml up --build -d
+```
+
+Grafana opens on http://127.0.0.1:3000 with the dashboard *secure-llm-gateway*: requests by outcome, findings by type, blocks by reason, latency, tokens by client, recent traces and logs. Selecting a trace ID shows one request across both services. No signal contains message content: spans, metrics and logs carry types, counts, decisions and IDs, and the tests check that for every span and metric ([ADR-0016](docs/adr/0016-observability-with-opentelemetry.md)).
 
 ### Without Docker
 
@@ -144,7 +154,7 @@ Every merge request runs a pipeline that must pass before merging ([ADR-0007](do
 - [x] Hardened images, `docker compose`, container scanning, SBOM (CycloneDX), keyless cosign signing, digest pins with Renovate
 - [x] Terraform for Azure Container Apps, keyless deploy via GitLab OIDC, IaC scanning
 - [x] Separate platform and app layers in Azure, with a tear-down job for the apps; runbook from zero
-- [ ] Observability stack (OTel collector + Grafana) added to `docker compose`
+- [x] OpenTelemetry in both services, without content; Grafana locally, Application Insights (Entra ID only) in Azure
 - [ ] Threat model (STRIDE) and OWASP LLM Top 10 mapping
 
 ## Security

@@ -115,5 +115,5 @@ set_secret authentication--apikeys--keys--0--keyid "$key_id"
 set_secret authentication--apikeys--keys--0--clientid "$client_id"
 set_secret authentication--apikeys--keys--0--secrethash "$hash"
 
-log "done. Running apps pick up new values within 30 minutes; restart the gateway's revision to use them at once."
+log "done. A new revision reads these values. A running one only after Container Apps refreshes them (up to 30 minutes) and its revision restarts."
 echo "export KEY=slg_${key_id}.${secret}"

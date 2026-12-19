@@ -18,18 +18,26 @@ x-otlp: &otlp
 
 # compose merges these into compose.yaml: environment and depends_on are added to the existing ones.
 services:
+  # Override file: security_opt, cap_drop and the health check come from compose.yaml, which this
+  # file is merged into; KICS reads each file on its own (ADR-0016).
+  # kics-scan ignore-line
   gateway:
     environment: *otlp
     depends_on:
       lgtm:
         condition: service_healthy   # so the first spans are not lost
 
+  # As for gateway: hardened in compose.yaml (ADR-0016).
+  # kics-scan ignore-line
   guardrails:
     environment: *otlp
     depends_on:
       lgtm:
         condition: service_healthy
 
+  # Capabilities not dropped: a development tool on 127.0.0.1 only, whose image runs its components
+  # as root and is untested without capabilities; no-new-privileges and limits apply (ADR-0016).
+  # kics-scan ignore-line
   lgtm:
     # Tag for readability, digest for immutability; Renovate updates both.
     image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2

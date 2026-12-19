@@ -14,7 +14,7 @@ infra/
 │   ├── network.tf               # VNet, delegated subnet, NSG with the outbound allow list
 │   ├── registry.tf              # Azure Container Registry (Basic)
 │   ├── keyvault.tf              # Key Vault (RBAC) and its audit log
-│   ├── monitoring.tf            # Log Analytics workspace
+│   ├── monitoring.tf            # Log Analytics workspace, Application Insights (Entra ID only)
 │   ├── environment.tf           # Container Apps environment and its logs
 │   └── .terraform.lock.hcl      # exact provider version and hashes
 └── apps/                        # disposable: the two container apps (state apps.tfstate)
@@ -39,7 +39,7 @@ Platform resources carry `prevent_destroy`: registry, Key Vault, workspace and e
 | Identity | Used by | Roles |
 |---|---|---|
 | `id-slg-deploy` | GitLab pipeline on `main` | `Contributor` on `rg-slg-prod-platform` and `rg-slg-prod-apps`; `AcrPush` on `rg-slg-prod-platform`; `Storage Blob Data Contributor` on the state container. **No** right to assign roles. |
-| `id-slg-runtime` | both container apps | `AcrPull` and `Key Vault Secrets User` on `rg-slg-prod-platform` |
+| `id-slg-runtime` | both container apps | `AcrPull`, `Key Vault Secrets User` and `Monitoring Metrics Publisher` (telemetry to Application Insights) on `rg-slg-prod-platform` |
 | you | setting secrets | `Key Vault Secrets Officer` on `rg-slg-prod-platform` (in addition to Owner) |
 
 All role assignments are made once by the bootstrap. The pipeline can change resources in both groups, but cannot grant itself or anyone else access.
@@ -51,9 +51,10 @@ Built-in Azure Policies with effect **Deny** stop the pipeline from weakening se
 | `deny-acr-admin-user` | a container registry with the admin account (a static password) enabled |
 | `deny-acr-anonymous` | anonymous pulls from the registry |
 | `deny-kv-access-pol` | a Key Vault using access policies instead of RBAC (with access policies, `Contributor` could grant itself secret access) |
+| `deny-appi-local-auth` | Application Insights accepting telemetry without Entra ID (local authentication with the instrumentation key) |
 | `deny-ca-no-identity` | a container app without a managed identity (on both groups) |
 
-The first three are assigned on `rg-slg-prod-platform`, where registry and Key Vault live.
+The first four are assigned on `rg-slg-prod-platform`, where registry, Key Vault and Application Insights live.
 
 ## Bootstrap
 
@@ -109,7 +110,7 @@ After the first `platform-apply`, one more, from its output `registry_login_serv
 | `publish-*-image` | every `main` pipeline, after signing | `id-slg-deploy` via OIDC (`AcrPush`) | verifies the signature, copies image, signature and SBOM attestation by digest to the registry in `AZURE_REGISTRY`, verifies there again |
 | `apps-plan` | every `main` pipeline, after publishing | `id-slg-deploy` via OIDC | plan of the apps with the images just published (by digest); saved as an artifact |
 | `apps-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan after the security gate; then checks that a new plan is empty and that the gateway's public `/healthz` answers |
-| `apps-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes the two apps, nothing else; refuses unless started with the input confirm set to destroy |
+| `apps-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes the two apps, nothing else; refuses unless started with the input `confirm` set to `destroy` |
 
 The approval is the manual start of an apply: read the plan in the log of the matching plan job first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.
 
@@ -156,6 +157,6 @@ To remove everything: see the runbook, *Tear down everything*.
 
 **Day to day there is nothing to stop.** Both apps scale to zero replicas when idle, and the environment on the Consumption plan costs nothing without replicas. The fixed cost is the registry.
 
-- **Remove the apps:** pipeline job `apps-destroy` with the input confirm = destroy. Registry, vault, network and environment stay, so the next pipeline's `apps-apply` brings them back under the same URL.
+- **Remove the apps:** pipeline job `apps-destroy` with the input `confirm` = `destroy`. Registry, vault, network and environment stay, so the next pipeline's `apps-apply` brings them back under the same URL.
 - **Take the public endpoint offline quickly**, e.g. during an incident (as Owner, in WSL): `az containerapp ingress disable --name gateway --resource-group rg-slg-prod-apps`. The next `apps-plan` shows the ingress as a change, and `apps-apply` restores it.
 - **Remove the platform:** not from the pipeline; an Owner action in the runbook. The Key Vault cannot be deleted for good for 90 days, and before a rebuild an Owner recovers it, secrets included (the deploy identity has no rights on deleted vaults).
