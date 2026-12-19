@@ -2,7 +2,7 @@
 resource "azurerm_log_analytics_workspace" "main" {
   name                = "log-slg-prod"
   location            = var.location
-  resource_group_name = data.azurerm_resource_group.app.name
+  resource_group_name = data.azurerm_resource_group.platform.name
   sku                 = "PerGB2018"
 
   # 30 days is the minimum retention, and the cheapest; the daily cap limits the cost (variables.tf).
@@ -15,4 +15,9 @@ resource "azurerm_log_analytics_workspace" "main" {
   local_authentication_enabled = false
 
   tags = local.tags
+
+  # Holds the Key Vault audit log: it should outlive anything it records.
+  lifecycle {
+    prevent_destroy = true
+  }
 }

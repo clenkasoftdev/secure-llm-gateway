@@ -2,20 +2,18 @@
 # network security group (ADR-0014). Inbound needs no custom rule: with workload profiles, public
 # ingress goes through the environment's public endpoint, not through this subnet, and the
 # default NSG rules already allow the platform's load balancer probes and traffic inside the VNet.
-# DDoS Network Protection costs about 3,000 $/month; Azure's always-on infrastructure protection
-# covers the public endpoint. Accepted in ADR-0014 (audit findings).
-# kics-scan ignore-line
+
 resource "azurerm_virtual_network" "main" {
   name                = "vnet-slg-prod"
   location            = var.location
-  resource_group_name = data.azurerm_resource_group.app.name
+  resource_group_name = data.azurerm_resource_group.platform.name
   address_space       = [var.vnet_address_space]
   tags                = local.tags
 }
 
 resource "azurerm_subnet" "apps" {
   name                 = "snet-apps"
-  resource_group_name  = data.azurerm_resource_group.app.name
+  resource_group_name  = data.azurerm_resource_group.platform.name
   virtual_network_name = azurerm_virtual_network.main.name
   address_prefixes     = [var.apps_subnet_prefix]
 
@@ -68,7 +66,7 @@ locals {
 resource "azurerm_network_security_group" "apps" {
   name                = "nsg-slg-apps"
   location            = var.location
-  resource_group_name = data.azurerm_resource_group.app.name
+  resource_group_name = data.azurerm_resource_group.platform.name
   tags                = local.tags
 
   dynamic "security_rule" {

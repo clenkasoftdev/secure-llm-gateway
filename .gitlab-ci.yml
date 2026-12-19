@@ -304,6 +304,10 @@ scan-guardrails-image:
 # Only images built on main are signed: they passed tests, scans and the gate. MR images are test
 # builds and stay unsigned on purpose, so "signed" means "accepted into main".
 #
+# "On main" means a pipeline from a push (a merge) or from "Run pipeline" on main in the web UI; the
+# latter rebuilds and redeploys without a new commit (docs/runbooks/azure-from-scratch.md). Both
+# need the right to merge into the protected main branch. Schedules and API triggers are excluded.
+#
 # Keyless: GitLab issues this job a short-lived OIDC token (id_tokens below); Sigstore's Fulcio
 # turns it into a certificate that names exactly this project, this CI file and this branch, valid
 # for minutes. There is no signing key to store, leak or rotate. The signature and the certificate
@@ -357,7 +361,7 @@ sign-gateway-image:
   variables:
     SERVICE: gateway
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
   needs:
     - job: build-gateway-image                # IMAGE_DIGEST (dotenv report)
     - job: scan-gateway-image                 # SBOM
@@ -371,7 +375,7 @@ sign-guardrails-image:
   variables:
     SERVICE: guardrails
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
   needs:
     - job: build-guardrails-image
     - job: scan-guardrails-image
@@ -420,7 +424,7 @@ release-images:
     AZURE_ID_TOKEN:
       aud: api://AzureADTokenExchange
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
   script:
     - test -n "$IMAGE_DIGEST" || { echo "No IMAGE_DIGEST from the build job"; exit 1; }
     - test -n "$AZURE_REGISTRY" || { echo "CI variable AZURE_REGISTRY is not set (see infra/README.md)"; exit 1; }
@@ -471,22 +475,33 @@ publish-guardrails-image:
       artifacts: false
 
 # ---------------------------------------------------------------------------
-# Infrastructure: Terraform for Azure (ADR-0014)
+# Infrastructure: Terraform for Azure (ADR-0014, ADR-0015)
 # ---------------------------------------------------------------------------
+# Two layers, each with its own state and resource group:
+#   platform  network, registry, Key Vault, logs, Container Apps environment: long-lived
+#   apps      the two container apps: deployed with every release, and the only layer torn down
+#
 # Merge requests check the Terraform code WITHOUT any Azure access. Only pipelines on main get
 # an Azure token: the managed identity id-slg-deploy trusts exactly the subject
 # project_id:<id>:ref_type:branch:ref:main (infra/bootstrap/bootstrap.sh).
-#   infra-check    MR (if infra/ or this file changed) and main: fmt, init without backend, validate
-#   infra-plan     main: plan against the real state, saved as an artifact
-#   infra-apply    main, manual: applies exactly that saved plan
-# No destroy job: platform and apps share one state, so a destroy would also remove the registry
-# and the pipeline could not redeploy. It returns for the apps only once they have their own state
-# (issue #11, ADR-0014). A complete tear-down is an Owner action (infra/README.md).
+#   infra-check     MR (if infra/ or this file changed) and main: fmt, init without backend, validate
+#   platform-plan   main: plan of the platform against its real state, saved as an artifact
+#   platform-apply  main, manual: applies exactly that saved plan
+#   apps-plan       main: plan of the apps with the images just published, saved as an artifact
+#   apps-apply      main, manual: applies exactly that saved plan, then checks the public endpoint
+#   apps-destroy    main, manual, needs CONFIRM_DESTROY=destroy: removes the two apps only
+# The platform has no destroy job: its registry is where every deployment comes from, and its
+# Key Vault cannot be deleted for good anyway (purge protection). Tearing it down is an Owner
+# action (docs/runbooks/azure-from-scratch.md).
+#
+# The apps jobs do not wait for platform-apply: it is manual, and waiting for it would turn every
+# release into two approvals. On the very first build, or when both layers change, apply the
+# platform first and then retry apps-plan (runbook).
 .terraform:
   image:
-    # Within the range infra/versions.tf allows; keep the local tf() helper (infra/README.md) on
+    # Within the range infra/*/versions.tf allows; keep the local tf() helper (infra/README.md) on
     # the same tag.
-    name: hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f
+    name: hashicorp/terraform:1.17.3
     entrypoint: [""]                  # the image's entrypoint is terraform itself
   timeout: 20 minutes
   variables:
@@ -498,12 +513,14 @@ publish-guardrails-image:
     key:
       prefix: terraform
       files:
-        - infra/.terraform.lock.hcl
+        - infra/platform/.terraform.lock.hcl
+        - infra/apps/.terraform.lock.hcl
     paths:
       - .terraform-plugins
   before_script:
     - mkdir -p "$TF_PLUGIN_CACHE_DIR"
-    - cd infra
+    # TF_LAYER: platform or apps, set by each job below.
+    - cd "infra/$TF_LAYER"
 
 # Azure login without a secret: GitLab issues a short-lived ID token for this job, Entra ID
 # exchanges it for a token of id-slg-deploy. The IDs come from protected CI variables, which
@@ -514,16 +531,29 @@ publish-guardrails-image:
       aud: api://AzureADTokenExchange
   # Never cancelled halfway: an interrupted plan or apply could leave the state locked.
   interruptible: false
-  # One Terraform job against Azure at a time, across all pipelines.
+  # One Terraform job against Azure at a time, across all pipelines and both layers.
   resource_group: azure-prod
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
 
 .terraform-init-azure: &terraform-init-azure
   - export ARM_USE_OIDC=true ARM_OIDC_TOKEN="$AZURE_ID_TOKEN"
   - export ARM_CLIENT_ID="$AZURE_CLIENT_ID" ARM_TENANT_ID="$AZURE_TENANT_ID" ARM_SUBSCRIPTION_ID="$AZURE_SUBSCRIPTION_ID"
   # -lockfile=readonly: provider versions and hashes exactly as committed, nothing newer.
   - terraform init -lockfile=readonly -backend-config="storage_account_name=$TF_STATE_ACCOUNT"
+
+# Right after an apply, a new plan must be empty. If it is not, the code says something Azure does
+# not keep (a perpetual diff), and every later plan would hide real changes behind it.
+# -detailed-exitcode: 0 = no changes, 2 = changes, 1 = error.
+.terraform-plan-empty: &terraform-plan-empty
+  - |
+    status=0
+    terraform plan -lock-timeout=5m -detailed-exitcode -no-color > after-apply.txt || status=$?
+    if [ "$status" -ne 0 ]; then
+      cat after-apply.txt
+      echo "The plan after the apply is not empty (exit $status): fix the code, see above."
+      exit 1
+    fi
 
 infra-check:
   extends: .terraform
@@ -536,19 +566,27 @@ infra-check:
         - infra/**/*
         - .gitlab-ci.yml
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - mkdir -p "$TF_PLUGIN_CACHE_DIR"
+    - cd infra
   script:
     - terraform fmt -check -diff -recursive
-    - terraform init -backend=false -lockfile=readonly
-    - terraform validate
+    - |
+      for layer in platform apps; do
+        echo "--- $layer"
+        terraform -chdir="$layer" init -backend=false -lockfile=readonly
+        terraform -chdir="$layer" validate
+      done
 
-infra-plan:
+# --- Platform ---------------------------------------------------------------------------------
+
+platform-plan:
   extends: [.terraform, .azure-oidc]
   stage: infra
+  variables:
+    TF_LAYER: platform
   needs:
     - job: infra-check
-    # TF_VAR_gateway_image / TF_VAR_guardrails_image: the images just published to ACR, by digest.
-    - job: publish-gateway-image
-    - job: publish-guardrails-image
   script:
     - *terraform-init-azure
     - terraform plan -lock-timeout=5m -out=tfplan
@@ -558,36 +596,66 @@ infra-plan:
     access: developer
     expire_in: 1 day
     paths:
-      - infra/tfplan
+      - infra/platform/tfplan
 
-infra-apply:
+platform-apply:
   extends: [.terraform, .azure-oidc]
   stage: infra
+  variables:
+    TF_LAYER: platform
   needs:
-    - job: infra-plan               # its saved plan
+    - job: platform-plan            # its saved plan
     - job: security-gate            # nothing reaches Azure past a failed gate
+      artifacts: false
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
+      when: manual                  # the approval: read the plan in platform-plan's log, then start this
+  script:
+    - *terraform-init-azure
+    # A saved plan applies without a prompt, and Terraform refuses it if the state changed since.
+    - terraform apply -lock-timeout=5m tfplan
+    - *terraform-plan-empty
+
+# --- Apps ---------------------------------------------------------------------------------------
+
+apps-plan:
+  extends: [.terraform, .azure-oidc]
+  stage: infra
+  variables:
+    TF_LAYER: apps
+  needs:
+    - job: infra-check
+    # TF_VAR_gateway_image / TF_VAR_guardrails_image: the images just published to ACR, by digest.
+    - job: publish-gateway-image
+    - job: publish-guardrails-image
+  script:
+    - *terraform-init-azure
+    - terraform plan -lock-timeout=5m -out=tfplan
+  artifacts:
+    access: developer
+    expire_in: 1 day
+    paths:
+      - infra/apps/tfplan
+
+apps-apply:
+  extends: [.terraform, .azure-oidc]
+  stage: infra
+  variables:
+    TF_LAYER: apps
+  needs:
+    - job: apps-plan                # its saved plan
+    - job: security-gate
       artifacts: false
     # The same TF_VAR_*_image values as the plan, for the check after the apply.
     - job: publish-gateway-image
     - job: publish-guardrails-image
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
-      when: manual                  # the approval: read the plan in infra-plan's log, then start this
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
+      when: manual                  # the approval: read the plan in apps-plan's log, then start this
   script:
     - *terraform-init-azure
-    # A saved plan applies without a prompt, and Terraform refuses it if the state changed since.
     - terraform apply -lock-timeout=5m tfplan
-    # Right after an apply, a new plan must be empty. If it is not, the code says something Azure
-    # does not keep (a perpetual diff), and every later plan would hide real changes behind it.
-    # -detailed-exitcode: 0 = no changes, 2 = changes, 1 = error.
-    - |
-      status=0
-      terraform plan -lock-timeout=5m -detailed-exitcode -no-color > after-apply.txt || status=$?
-      if [ "$status" -ne 0 ]; then
-        cat after-apply.txt
-        echo "The plan after the apply is not empty (exit $status): fix the code, see above."
-        exit 1
-      fi
+    - *terraform-plan-empty
     # Smoke test without credentials: the public endpoint answers. The first call may wait for a
     # cold start (scale to zero), hence the retries.
     - url="$(terraform output -raw gateway_url)"
@@ -598,3 +666,28 @@ infra-apply:
       done
       echo "Gateway not healthy after 150 s: $url/healthz"
       exit 1
+
+apps-destroy:
+  extends: [.terraform, .azure-oidc]
+  stage: infra
+  variables:
+    TF_LAYER: apps
+  needs:
+    - job: infra-check
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(push|web)$/
+      when: manual
+  script:
+    # A second, deliberate step: run the job with the variable CONFIRM_DESTROY=destroy.
+    - |
+      if [ "${CONFIRM_DESTROY:-}" != "destroy" ]; then
+        echo "Refusing to destroy: run this job with the variable CONFIRM_DESTROY=destroy."
+        exit 1
+      fi
+    - *terraform-init-azure
+    # Destroy does not use the images, but Terraform requires every variable to have a value.
+    - export TF_VAR_gateway_image="unused@sha256:$(printf '0%.0s' $(seq 1 64))"
+    - export TF_VAR_guardrails_image="$TF_VAR_gateway_image"
+    # Only the apps state: registry, Key Vault, network and environment are not part of it, so the
+    # next pipeline can publish and deploy again. The URL stays the same (same environment).
+    - terraform destroy -auto-approve -lock-timeout=5m

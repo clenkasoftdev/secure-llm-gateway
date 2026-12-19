@@ -12,8 +12,9 @@ provider "azurerm" {
 
   features {
     key_vault {
-      # On destroy, Key Vault goes into soft delete (with its secrets) instead of being purged:
-      # the deploy identity may not purge, and a later apply recovers the vault, pepper included.
+      # The vault is never destroyed by Terraform (prevent_destroy in keyvault.tf). Should it be
+      # deleted by hand, it goes into soft delete and is never purged from here; an apply in the
+      # same group then recovers it, secrets included (needs rights on deleted vaults, ADR-0015).
       purge_soft_delete_on_destroy    = false
       recover_soft_deleted_key_vaults = true
     }

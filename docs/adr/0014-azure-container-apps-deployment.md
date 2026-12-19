@@ -1,6 +1,6 @@
 # ADR-0014: Deployment to Azure Container Apps
 
-- **Status:** Accepted (released with v0.7.0, 2026-12-18)
+- **Status:** Accepted (released with v0.7.0, 2026-12-18); single state and resource group, and the tear-down, superseded by [ADR-0015](0015-platform-and-app-layers.md)
 - **Date:** 2026-12-16
 
 ## Context
