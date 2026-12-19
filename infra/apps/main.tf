@@ -58,6 +58,11 @@ data "azurerm_container_registry" "main" {
   resource_group_name = data.azurerm_resource_group.platform.name
 }
 
+data "azurerm_application_insights" "main" {
+  name                = var.application_insights_name
+  resource_group_name = data.azurerm_resource_group.platform.name
+}
+
 # Management plane only (name, URI): reading it is not affected by the vault's firewall.
 data "azurerm_key_vault" "main" {
   name                = data.azurerm_resources.key_vault.resources[0].name

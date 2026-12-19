@@ -11,6 +11,12 @@ provider "azurerm" {
   storage_use_azuread = true
 
   features {
+    application_insights {
+      # Otherwise Azure adds a "Failure Anomalies" alert rule next to Application Insights at
+      # creation: a resource outside Terraform, with e-mail notifications nobody configured.
+      disable_generated_rule = true
+    }
+
     key_vault {
       # The vault is never destroyed by Terraform (prevent_destroy in keyvault.tf). Should it be
       # deleted by hand, it goes into soft delete and is never purged from here; an apply in the

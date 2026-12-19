@@ -68,7 +68,8 @@ assign() {  # assign <principal-id> <principal-type> <role> <scope>
 }
 
 # ---- Resource providers (subscription scope; the deploy identity cannot register them) -------
-for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.ContainerRegistry \
+# Microsoft.Insights: Application Insights and the diagnostic settings (ADR-0016).
+for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.Insights Microsoft.ContainerRegistry \
           Microsoft.KeyVault Microsoft.Network Microsoft.ManagedIdentity Microsoft.Storage; do
   log "provider $ns"
   az provider register --namespace "$ns" --wait --output none
@@ -137,9 +138,12 @@ assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$p
 assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$apps_rg_id"
 assign "$deploy_principal"  ServicePrincipal "AcrPush"                       "$platform_rg_id"
 assign "$deploy_principal"  ServicePrincipal "Storage Blob Data Contributor" "$container_id"
-# Runtime identity: only on the platform, where the registry and Key Vault are.
+# Runtime identity: only on the platform, where the registry, Key Vault and Application Insights
+# are. "Monitoring Metrics Publisher" is the role Application Insights requires for Entra ID
+# ingestion; despite its name it covers traces and logs too (ADR-0016).
 assign "$runtime_principal" ServicePrincipal "AcrPull"                       "$platform_rg_id"
 assign "$runtime_principal" ServicePrincipal "Key Vault Secrets User"        "$platform_rg_id"
+assign "$runtime_principal" ServicePrincipal "Monitoring Metrics Publisher"  "$platform_rg_id"
 # You: to set the pepper and API key hashes in Key Vault (Owner alone cannot read or write secrets).
 assign "$me"                User             "Key Vault Secrets Officer"     "$platform_rg_id"
 
@@ -158,6 +162,7 @@ policy() {  # policy <scope> <assignment-name> <built-in definition ID> <descrip
 policy "$platform_rg_id" deny-acr-admin-user  dc921057-6b28-4fbe-9b83-f7bec05db6c2 "Container registries: local admin account disabled"
 policy "$platform_rg_id" deny-acr-anonymous   9f2dea28-e834-476c-99c5-3507b4728395 "Container registries: anonymous pull disabled"
 policy "$platform_rg_id" deny-kv-access-pol   12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5 "Key Vault: RBAC permission model only"
+policy "$platform_rg_id" deny-appi-local-auth 199d5677-e4d9-4264-9465-efe1839c06bd "Application Insights: Entra ID ingestion only"
 # Where the apps live. Kept on the platform group too: no app should appear there without one.
 policy "$apps_rg_id"     deny-ca-no-identity  b874ab2d-72dd-47f1-8cb5-4a306478a4e7 "Container Apps: managed identity required"
 policy "$platform_rg_id" deny-ca-no-identity  b874ab2d-72dd-47f1-8cb5-4a306478a4e7 "Container Apps: managed identity required"
