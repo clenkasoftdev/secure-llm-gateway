@@ -135,6 +135,9 @@ def create_app(
         tracer_provider=tracer_provider,
         meter_provider=meter_provider,
         excluded_urls="/healthz,/readyz",
+        # Without this, every request adds ASGI "http receive" and "http send" spans of a few
+        # microseconds each: four extra spans per inspection, no information.
+        exclude_spans=["receive", "send"],
     )
     return app
 
