@@ -23,7 +23,7 @@ flowchart TB
     sec[Security / platform team] -->|configures policies, reviews audit| sys
     sys -->|HTTPS| aoai[Azure OpenAI]
     sys -->|HTTPS| anth[Anthropic API]
-    sys -.->|OTLP, planned| obs[Observability backend]
+    sys -.->|traces, metrics, logs<br/>no content| obs[Observability backend<br/>Grafana · Application Insights]
     sys -->|managed identity| kv[Azure Key Vault]
 ```
 
@@ -33,7 +33,6 @@ flowchart TB
 |---|---|---|---|
 | **Gateway** | .NET 10, ASP.NET Core minimal APIs | Public (HTTPS) | AuthN/Z, rate limiting, budgets, provider routing, audit events |
 | **Guardrails** | Python 3.13, FastAPI, Pydantic v2 | Internal only | Stateless inspection: PII detection/redaction, injection heuristics, size limits |
-| **OTel collector** *(planned, v0.8.0)* | OpenTelemetry Collector | Internal | Receives traces/metrics/logs, exports to backend |
 
 The split and its trade-offs are recorded in [ADR-0002](adr/0002-polyglot-gateway-and-guardrails.md). The interface between the two services is [`contracts/guardrails.openapi.yaml`](../contracts/guardrails.openapi.yaml).
 
@@ -80,7 +79,7 @@ sequenceDiagram
 | **Rate limiting** | ASP.NET Core `RateLimiter`, token bucket per `client_id`; unauthenticated requests share a stricter bucket per IP (throttles key guessing). 429 with `Retry-After`. *Known limitation:* in-memory, so limits are per replica; a distributed limiter is the next step. |
 | **Budgets** | Daily token budget per client behind `ITokenBudget`: reserve the worst case before the call, commit actual usage after, release when nothing reached the provider. Blocked output is still charged. In-memory per replica by default. |
 | **Resilience** | Guardrails call: short timeouts (locally 2 s per attempt, 5 s in total; in Azure 10 s and 20 s, because guardrails may first have to start from zero), one retry on transient errors, circuit breaker; **fails closed** ([ADR-0005](adr/0005-guardrails-fail-closed.md)). Provider call: timeout + retry with jitter via `Microsoft.Extensions.Http.Resilience`. |
-| **Observability** | *Planned (v0.8.0):* OpenTelemetry in both services; W3C `traceparent` propagated gateway → guardrails, so one trace covers the whole request. Metrics: requests, blocks by reason, findings by type, tokens and cost by client. |
+| **Observability** | OpenTelemetry in both services ([ADR-0016](adr/0016-observability-with-opentelemetry.md)); W3C `traceparent` propagated gateway → guardrails, so one trace covers the whole request. Our own spans for both inspections and the provider call (GenAI semantic conventions); metrics for requests by outcome, findings by type, blocks by reason, inspection time and tokens by client. No signal carries message content; errors are recorded by type only. Exported to Azure Monitor (Entra ID only) in Azure, over OTLP locally, or not at all. |
 | **Audit** | `AuditEvent` per request via `IAuditSink`, written as structured log in category `Gateway.Audit`: outcome, client, model, token counts, finding types/counts, block reasons, duration, trace id. No content by construction ([ADR-0004](adr/0004-no-prompt-persistence.md)). Cost per request is a follow-up once real providers and prices exist. |
 | **Configuration** | 12-factor: environment variables for settings; secrets as files in `/run/secrets` (Azure: Key Vault references that Container Apps resolves with the runtime identity and mounts; compose: mounted files; local development: .NET user secrets). No secrets in the repository, in CI variables or in Terraform state ([ADR-0008](adr/0008-keyless-deploy-gitlab-oidc.md), [ADR-0014](adr/0014-azure-container-apps-deployment.md)). |
 
@@ -101,6 +100,7 @@ flowchart LR
         acr[Container Registry<br/>signed images]
         kv[Key Vault<br/>RBAC, purge protection]
         law[Log Analytics]
+        appi[Application Insights<br/>Entra ID only]
         rt[id-slg-runtime]
         subgraph vnet[VNet · subnet snet-apps · NSG: Azure services only]
             env[Container Apps environment]
@@ -124,11 +124,14 @@ flowchart LR
     env -->|secret references, as id-slg-runtime<br/>via service endpoint| kv
     env -.->|logs| law
     kv -.->|audit log| law
+    gw -.->|telemetry, as id-slg-runtime| appi
+    gr -.->|telemetry, as id-slg-runtime| appi
+    appi -.->|stored in| law
 ```
 
 - **Two layers** with their own Terraform state and resource group: the **platform** (network, registry, Key Vault, logs, environment) changes rarely and has no destroy job; the **apps** are deployed with every release and are the only layer the pipeline tears down. The apps find the platform by name and never read its state.
 - **Pipeline:** build → scan → sign → copy the signed image (with signature and SBOM) to the registry → `terraform plan` per layer → manual `apply` of that plan. Merge requests only check the Terraform code, without Azure access.
-- **Identities:** `id-slg-deploy` (pipeline) may change resources in both layers but not assign roles; `id-slg-runtime` (both apps) lives in the platform group and may only pull images and read secrets. Roles and Deny policies are set by the subscription owner through the bootstrap.
+- **Identities:** `id-slg-deploy` (pipeline) may change resources in both layers but not assign roles; `id-slg-runtime` (both apps) lives in the platform group and may only pull images, read secrets and publish telemetry. Roles and Deny policies are set by the subscription owner through the bootstrap.
 - **Network:** the subnet has no default outbound access; the NSG allows the Azure service tags the platform needs and denies the rest of the internet. Key Vault accepts requests only from this subnet.
 - **Guardrails** has internal ingress only; requests from outside the environment get `404`.
 - **Scaling:** both apps scale from 0 to 2 replicas; startup, liveness and readiness probes on `/healthz` and `/readyz`.
@@ -139,5 +142,5 @@ flowchart LR
 |---|---|
 | Correctness | Unit tests per service; integration tests with Testcontainers; contract tests against the OpenAPI spec on both sides |
 | Security | GitLab SAST, dependency, secret and container scanning; non-root distroless images; SBOM + signed images |
-| Privacy | Tests assert that no detected value appears in logs, audit events or the provider request |
-| Operability | Health (`/healthz`) and readiness (`/readyz`) endpoints, used by the Container Apps probes and checked after every apply; end-to-end trace in local Grafana *(planned, v0.8.0)* |
+| Privacy | Tests assert that no detected value appears in logs, audit events, spans, metrics or the provider request |
+| Operability | Health (`/healthz`) and readiness (`/readyz`) endpoints, used by the Container Apps probes and checked after every apply; the end-to-end trace in Grafana (locally) and Application Insights (Azure) |

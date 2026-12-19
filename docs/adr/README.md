@@ -18,5 +18,6 @@ Format: lightweight [MADR](https://adr.github.io/madr/). One decision per file, 
 | [0013](0013-container-images-and-supply-chain.md) | Container images and supply chain | Accepted |
 | [0014](0014-azure-container-apps-deployment.md) | Deployment to Azure Container Apps | Accepted, partly superseded by 0015 |
 | [0015](0015-platform-and-app-layers.md) | Platform and app layers | Accepted |
+| [0016](0016-observability-with-opentelemetry.md) | Observability with OpenTelemetry | Accepted |
 
 New ADRs: copy [`template.md`](template.md).

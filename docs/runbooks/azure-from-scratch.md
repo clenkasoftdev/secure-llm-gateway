@@ -53,9 +53,9 @@ az policy assignment list --resource-group rg-slg-prod-apps --query "[].name" -o
 | Expect | |
 |---|---|
 | Groups | `rg-slg-tfstate`, `rg-slg-prod-platform`, `rg-slg-prod-apps` |
-| Roles, platform | `Contributor`, `AcrPush`, `AcrPull`, `Key Vault Secrets User`, `Key Vault Secrets Officer` |
+| Roles, platform | `Contributor`, `AcrPush`, `AcrPull`, `Key Vault Secrets User`, `Monitoring Metrics Publisher`, `Key Vault Secrets Officer` |
 | Roles, apps | `Contributor` |
-| Policies, platform | `deny-acr-admin-user`, `deny-acr-anonymous`, `deny-kv-access-pol`, `deny-ca-no-identity` |
+| Policies, platform | `deny-acr-admin-user`, `deny-acr-anonymous`, `deny-kv-access-pol`, `deny-appi-local-auth`, `deny-ca-no-identity` |
 | Policies, apps | `deny-ca-no-identity` |
 
 ### A3. CI/CD variables
@@ -68,7 +68,7 @@ The bootstrap prints four values. In GitLab, **Settings → CI/CD → Variables*
 
 Start a pipeline on `main` (merge, or **Run pipeline**). In it:
 
-1. `platform-plan`: read its log. On a first build: **creates** VNet, subnet, NSG and its association, registry, Key Vault and its diagnostic setting, workspace, environment and its diagnostic setting. Nothing to change or destroy.
+1. `platform-plan`: read its log. On a first build: **creates** VNet, subnet, NSG and its association, registry, Key Vault and its diagnostic setting, workspace, Application Insights, environment and its diagnostic setting. Nothing to change or destroy.
 2. Start **`platform-apply`** by hand. About 10 minutes, mostly the environment. It ends with the check that a new plan is empty.
 3. Note from the end of its log (`Outputs:`): `registry_login_server` and `environment_default_domain`.
 
@@ -85,6 +85,10 @@ eval "$(bash infra/tools/azure-key.sh)"     # $KEY is set in this shell; keep it
 ```
 
 The script opens the vault's firewall for your IPv4 address while it runs and closes it again. After a recovered vault (part C) the pepper and the old key are still there: the script keeps the pepper and replaces the key.
+
+**Do this before A7.** A new revision reads the current values at its start. Changing a secret later takes effect only after Container Apps has refreshed its Key Vault references (up to 30 minutes) **and** the gateway's revision has restarted; a restart alone does not fetch them sooner.
+
+`compose-key.sh` (local) also sets `$KEY`, for a different gateway with a different pepper: a `401` from Azure usually means the shell holds the local key. Keep the Azure key under its own name, e.g. `AZ_KEY=$KEY` right after the `eval`, and use that below.
 
 ### A7. Apps
 
@@ -112,6 +116,17 @@ curl -s -o /dev/null -w '%{http_code}\n' "https://guardrails.<environment_defaul
 | Without key | `401` |
 | Plain HTTP | `301` (redirect to HTTPS) |
 | Guardrails from outside | `404`: internal ingress only |
+
+**Telemetry**, a few minutes later, in the Azure portal: Application Insights `appi-slg-prod` → **Logs**:
+
+```kusto
+union requests, dependencies
+| where timestamp > ago(15m)
+| project timestamp, itemType, name, resultCode, cloud_RoleName, operation_Id
+| order by timestamp desc
+```
+
+Expect, per chat request, rows from `[secure-llm-gateway]/gateway` and `secure-llm-gateway.guardrails` with the **same** `operation_Id`: `POST /v1/chat`, two `guardrails.inspect` with `POST /v1/inspect` on both sides, `inspect` and `chat`. The **Application map** shows gateway → guardrails. If nothing arrives, check the role `Monitoring Metrics Publisher` (A2): without it Application Insights refuses the data.
 
 ---
 
