@@ -4,8 +4,8 @@ How to build the Azure deployment from nothing, tear it down and rebuild parts o
 
 | Part | What | Last run |
 |---|---|---|
-| [A](#a-build-from-zero) | Build from zero: bootstrap, platform, secrets, apps | not yet: first run with v0.7.1 |
-| [B](#b-tear-down-and-rebuild-the-apps) | Tear down and rebuild the apps | not yet: first run with v0.7.1 |
+| [A](#a-build-from-zero) | Build from zero: bootstrap, platform, secrets, apps | 2026-12-19 (v0.7.1), from A2; A1 done earlier |
+| [B](#b-tear-down-and-rebuild-the-apps) | Tear down and rebuild the apps | 2026-12-19 (v0.7.1) |
 | [C](#c-tear-down-everything) | Tear down everything, and rebuild after it | not yet |
 
 Update the *Last run* column whenever you follow a part, and fix this document where reality differed.
