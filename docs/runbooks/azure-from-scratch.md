@@ -119,7 +119,7 @@ curl -s -o /dev/null -w '%{http_code}\n' "https://guardrails.<environment_defaul
 
 Removes only the two container apps. Registry, Key Vault, network and environment stay, so the URL stays the same.
 
-1. In any pipeline on `main`: start **`apps-destroy`** with the variable `CONFIRM_DESTROY` = `destroy` (the job's start page offers variables). Without it the job refuses.
+1. In any pipeline on `main`: open **`apps-destroy`** by its name (not the play button), set the input **`confirm`** to `destroy`, and select **Run job**. With the default (`no`) the job refuses.
 2. **Check:** `az containerapp list --resource-group rg-slg-prod-apps --query "[].name" -o tsv` is empty; the gateway URL no longer answers with `200`.
 3. **Rebuild:** **Run pipeline** on `main`, then `apps-plan` (creates both apps) and **`apps-apply`**. Then A8.
 

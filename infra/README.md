@@ -109,7 +109,7 @@ After the first `platform-apply`, one more, from its output `registry_login_serv
 | `publish-*-image` | every `main` pipeline, after signing | `id-slg-deploy` via OIDC (`AcrPush`) | verifies the signature, copies image, signature and SBOM attestation by digest to the registry in `AZURE_REGISTRY`, verifies there again |
 | `apps-plan` | every `main` pipeline, after publishing | `id-slg-deploy` via OIDC | plan of the apps with the images just published (by digest); saved as an artifact |
 | `apps-apply` | `main`, **manual** | `id-slg-deploy` via OIDC | applies exactly the saved plan after the security gate; then checks that a new plan is empty and that the gateway's public `/healthz` answers |
-| `apps-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes the two apps, nothing else; refuses unless started with the variable `CONFIRM_DESTROY=destroy` |
+| `apps-destroy` | `main`, **manual** | `id-slg-deploy` via OIDC | removes the two apps, nothing else; refuses unless started with the input confirm set to destroy |
 
 The approval is the manual start of an apply: read the plan in the log of the matching plan job first. Terraform refuses a saved plan if the state changed since it was made. All jobs against Azure share one GitLab resource group (`azure-prod`), so they never run at the same time.
 
@@ -156,6 +156,6 @@ To remove everything: see the runbook, *Tear down everything*.
 
 **Day to day there is nothing to stop.** Both apps scale to zero replicas when idle, and the environment on the Consumption plan costs nothing without replicas. The fixed cost is the registry.
 
-- **Remove the apps:** pipeline job `apps-destroy` with `CONFIRM_DESTROY=destroy`. Registry, vault, network and environment stay, so the next pipeline's `apps-apply` brings them back under the same URL.
+- **Remove the apps:** pipeline job `apps-destroy` with the input confirm = destroy. Registry, vault, network and environment stay, so the next pipeline's `apps-apply` brings them back under the same URL.
 - **Take the public endpoint offline quickly**, e.g. during an incident (as Owner, in WSL): `az containerapp ingress disable --name gateway --resource-group rg-slg-prod-apps`. The next `apps-plan` shows the ingress as a change, and `apps-apply` restores it.
 - **Remove the platform:** not from the pipeline; an Owner action in the runbook. The Key Vault cannot be deleted for good for 90 days, and before a rebuild an Owner recovers it, secrets included (the deploy identity has no rights on deleted vaults).
