@@ -8,6 +8,16 @@ requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.32",
+    # Telemetry (ADR-0016). The SDK and OTLP exporter for every environment; the instrumentations
+    # for FastAPI and logging; the Azure Monitor exporter and azure-identity only for Azure, imported
+    # only there. The Azure exporter is still a beta and pins the OpenTelemetry minor it supports,
+    # so all of these move together (Renovate group "OpenTelemetry (Python)").
+    "opentelemetry-sdk>=1.45.3",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.3",
+    "opentelemetry-instrumentation-fastapi>=0.66b3",
+    "opentelemetry-instrumentation-logging>=0.66b3",
+    "azure-monitor-opentelemetry-exporter>=1.0.0b61",
+    "azure-identity>=1.27.1",
 ]
 
 [dependency-groups]

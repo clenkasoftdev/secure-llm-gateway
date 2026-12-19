@@ -13,6 +13,9 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.metrics import MeterProvider
+from opentelemetry.trace import SpanKind, TracerProvider
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -20,6 +23,12 @@ from guardrails import __version__
 from guardrails.detectors import DEFAULT_DETECTORS, Detector
 from guardrails.models import Direction, InspectRequest, InspectResponse
 from guardrails.service import inspect
+from guardrails.telemetry import (
+    InspectionTelemetry,
+    configure_telemetry,
+    meter_provider_or_global,
+    tracer_for,
+)
 
 logger = logging.getLogger("guardrails.api")
 
@@ -31,8 +40,16 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 PROBLEM_JSON = "application/problem+json"
 
 
-def create_app(detectors: Sequence[Detector] = DEFAULT_DETECTORS) -> FastAPI:
-    """Application factory: tests can build an app with different detectors or settings."""
+def create_app(
+    detectors: Sequence[Detector] = DEFAULT_DETECTORS,
+    *,
+    tracer_provider: TracerProvider | None = None,
+    meter_provider: MeterProvider | None = None,
+) -> FastAPI:
+    """Application factory: tests can build an app with different detectors, settings or telemetry.
+
+    Without providers, OpenTelemetry's global ones are used, which record nothing unless configured.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -53,6 +70,9 @@ def create_app(detectors: Sequence[Detector] = DEFAULT_DETECTORS) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+
+    tracer = tracer_for(tracer_provider)
+    telemetry = InspectionTelemetry(meter_provider_or_global(meter_provider))
 
     @app.post("/v1/inspect")
     async def inspect_endpoint(request: Request) -> Response:
@@ -76,9 +96,25 @@ def create_app(detectors: Sequence[Detector] = DEFAULT_DETECTORS) -> FastAPI:
             return _problem(422, "Request failed validation", errors=errors)
 
         started = time.perf_counter()
-        # inspect() is CPU-bound. Running it in the thread pool keeps the event loop free, so
-        # health probes still answer while a large request is being inspected.
-        response = await run_in_threadpool(inspect, inspect_request, detectors)
+        with tracer.start_as_current_span(
+            "inspect", kind=SpanKind.INTERNAL, record_exception=False, set_status_on_exception=False
+        ) as span:
+            try:
+                # inspect() is CPU-bound. Running it in the thread pool keeps the event loop free,
+                # so health probes still answer while a large request is being inspected.
+                response = await run_in_threadpool(inspect, inspect_request, detectors)
+            # Caught here, not left to the framework: the HTTP instrumentation would record the
+            # exception's MESSAGE on the server span, and a message can quote the inspected text.
+            # The gateway treats the 500 like any other failure: fail closed (ADR-0005).
+            except Exception as error:
+                InspectionTelemetry.record_failure(span, error)
+                # The type only, no traceback: a traceback can show the inspected text.
+                logger.error("Inspection failed with %s", type(error).__name__)
+                return _problem(500, "Inspection failed")
+            seconds = time.perf_counter() - started
+            telemetry.record(
+                span, inspect_request.direction, len(inspect_request.segments), response, seconds
+            )
         _log_inspection(inspect_request.direction, response, started)
         return JSONResponse(response.model_dump(mode="json"))
 
@@ -92,6 +128,14 @@ def create_app(detectors: Sequence[Detector] = DEFAULT_DETECTORS) -> FastAPI:
             return JSONResponse({"status": "ready"})
         return JSONResponse({"status": "not ready"}, status_code=503)
 
+    # Server spans and HTTP metrics; continues the gateway's trace from its traceparent header.
+    # The platform's probes would otherwise produce a span every few seconds.
+    FastAPIInstrumentor.instrument_app(
+        app,
+        tracer_provider=tracer_provider,
+        meter_provider=meter_provider,
+        excluded_urls="/healthz,/readyz",
+    )
     return app
 
 
@@ -171,4 +215,7 @@ def configure_logging() -> None:
 
 # The ASGI entry point: uvicorn guardrails.api:app
 configure_logging()
-app = create_app()
+_providers = configure_telemetry()
+app = create_app(
+    tracer_provider=_providers.tracer_provider, meter_provider=_providers.meter_provider
+)

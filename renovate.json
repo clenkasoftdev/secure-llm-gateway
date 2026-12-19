@@ -85,6 +85,12 @@
       "groupName": "OpenTelemetry (.NET)"
     },
     {
+      "description": "OpenTelemetry for Python in one MR. The Azure Monitor exporter pins the OpenTelemetry minor it supports: a newer SDK can only come together with a matching exporter, and the lock fails otherwise.",
+      "matchDatasources": ["pypi"],
+      "matchPackageNames": ["opentelemetry-*", "azure-monitor-opentelemetry-exporter"],
+      "groupName": "OpenTelemetry (Python)"
+    },
+    {
       "description": "Python dev tools in one MR.",
       "matchManagers": ["pep621"],
       "matchDepTypes": ["dependency-groups"],

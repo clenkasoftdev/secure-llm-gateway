@@ -61,6 +61,14 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '500':
+          description: >-
+            Inspection failed unexpectedly. The body names no cause; the caller must treat it like
+            any other failure and fail closed (ADR-0005).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 
   /healthz:
     get:
