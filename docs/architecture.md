@@ -86,7 +86,7 @@ sequenceDiagram
 
 ## 6. Deployment view (Azure)
 
-Details and the reasons behind each choice: [ADR-0014](adr/0014-azure-container-apps-deployment.md); setup: [infra/README.md](../infra/README.md).
+Details and the reasons behind each choice: [ADR-0014](adr/0014-azure-container-apps-deployment.md), [ADR-0015](adr/0015-platform-and-app-layers.md); setup: [infra/README.md](../infra/README.md); step by step: [runbook](runbooks/azure-from-scratch.md).
 
 ```mermaid
 flowchart LR
@@ -94,25 +94,30 @@ flowchart LR
 
     subgraph tf[rg-slg-tfstate]
         dep[id-slg-deploy]
-        st[(Terraform state<br/>Entra ID only)]
+        st[(Terraform state<br/>platform · apps)]
     end
 
-    subgraph prod[rg-slg-prod]
+    subgraph platform[rg-slg-prod-platform · long-lived]
         acr[Container Registry<br/>signed images]
         kv[Key Vault<br/>RBAC, purge protection]
         law[Log Analytics]
         rt[id-slg-runtime]
         subgraph vnet[VNet · subnet snet-apps · NSG: Azure services only]
-            subgraph env[Container Apps environment]
-                gw[gateway<br/>external HTTPS ingress]
-                gr[guardrails<br/>internal ingress]
-            end
+            env[Container Apps environment]
         end
+    end
+
+    subgraph apps[rg-slg-prod-apps · disposable]
+        gw[gateway<br/>external HTTPS ingress]
+        gr[guardrails<br/>internal ingress]
     end
 
     client[Client app] -->|HTTPS| gw
     gw -->|HTTPS, internal| gr
-    dep -->|plan / apply| prod
+    gw -.->|runs in| env
+    gr -.->|runs in| env
+    dep -->|plan / apply| platform
+    dep -->|plan / apply / destroy| apps
     dep -->|copy signed images| acr
     dep --- st
     env -->|pull by digest, as id-slg-runtime| acr
@@ -121,12 +126,12 @@ flowchart LR
     kv -.->|audit log| law
 ```
 
-- **Pipeline:** build → scan → sign → copy the signed image (with signature and SBOM) to the registry → `terraform plan` → manual `apply` of that plan. Merge requests only check the Terraform code, without Azure access.
-- **Identities:** `id-slg-deploy` (pipeline) may change resources in `rg-slg-prod` but not assign roles; `id-slg-runtime` (both apps) may only pull images and read secrets. Roles and Deny policies are set once by the subscription owner.
+- **Two layers** with their own Terraform state and resource group: the **platform** (network, registry, Key Vault, logs, environment) changes rarely and has no destroy job; the **apps** are deployed with every release and are the only layer the pipeline tears down. The apps find the platform by name and never read its state.
+- **Pipeline:** build → scan → sign → copy the signed image (with signature and SBOM) to the registry → `terraform plan` per layer → manual `apply` of that plan. Merge requests only check the Terraform code, without Azure access.
+- **Identities:** `id-slg-deploy` (pipeline) may change resources in both layers but not assign roles; `id-slg-runtime` (both apps) lives in the platform group and may only pull images and read secrets. Roles and Deny policies are set by the subscription owner through the bootstrap.
 - **Network:** the subnet has no default outbound access; the NSG allows the Azure service tags the platform needs and denies the rest of the internet. Key Vault accepts requests only from this subnet.
 - **Guardrails** has internal ingress only; requests from outside the environment get `404`.
 - **Scaling:** both apps scale from 0 to 2 replicas; startup, liveness and readiness probes on `/healthz` and `/readyz`.
-- **Planned (v0.7.1):** platform (network, registry, Key Vault, logs, environment) and apps in separate resource groups and Terraform states, so the apps can be torn down and redeployed without touching the platform.
 
 ## 7. Quality attributes and how they are verified
 

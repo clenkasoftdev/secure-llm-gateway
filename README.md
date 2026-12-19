@@ -49,12 +49,13 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 ├── contracts/            # OpenAPI contracts — the source of truth between services
 ├── docs/
 │   ├── architecture.md   # context, containers, request flow, deployment view
-│   └── adr/              # architecture decision records
+│   ├── adr/              # architecture decision records
+│   └── runbooks/         # step-by-step operations: Azure from scratch, tear-down
 ├── services/
 │   ├── gateway/          # .NET 10 public API
 │   └── guardrails/       # Python 3.13 internal inspection service
 ├── .devcontainer/        # hardened dev container: .NET 10, Python 3.13, Claude Code, egress firewall
-└── infra/                # Terraform (Azure Container Apps), one-time bootstrap, Key Vault tool
+└── infra/                # Terraform in two layers (platform, apps), bootstrap, Key Vault tool
 ```
 
 ## Quick start
@@ -106,12 +107,15 @@ Then send the same `curl` request from terminal 2. Stopping terminal 1 shows the
 
 ## Deployment (Azure)
 
-Both services run as Azure Container Apps in West Europe, deployed by the pipeline from `main` ([ADR-0014](docs/adr/0014-azure-container-apps-deployment.md), setup in [infra/README.md](infra/README.md)):
+Both services run as Azure Container Apps in West Europe, deployed by the pipeline from `main` ([ADR-0014](docs/adr/0014-azure-container-apps-deployment.md), [ADR-0015](docs/adr/0015-platform-and-app-layers.md); setup in [infra/README.md](infra/README.md), step by step in the [runbook](docs/runbooks/azure-from-scratch.md)):
 
 - **No stored Azure credential.** Each job exchanges its short-lived GitLab ID token for an Entra ID token of a managed identity that trusts only `main` of this project. The pipeline cannot assign roles; Azure Policy denies the settings it could otherwise weaken.
 - **What runs is what was tested.** Only images signed on `main` are copied to the Azure registry, with their signature and SBOM, and Terraform deploys them by digest. `apply` is a manual step after reading the plan.
 - **The gateway is the only public endpoint** (HTTPS only). Guardrails has internal ingress; the subnet's outbound traffic is limited to the Azure services the platform needs.
 - **Secrets stay out of code, CI and Terraform state.** The pepper and API key hashes are written straight to Key Vault (RBAC, purge protection, reachable only from the apps' subnet, every access logged) and reach the gateway as mounted files.
+- **Two layers, rebuildable from zero.** A long-lived platform (network, registry, Key Vault, logs, environment) and the disposable apps, each with its own Terraform state and resource group. The apps can be torn down and redeployed under the same URL; the whole deployment has been rebuilt from the bootstrap by following the runbook.
+
+Live: `https://gateway.ambitiousglacier-6c6ab552.westeurope.azurecontainerapps.io`. `/healthz` answers without a key, `/v1/chat` needs one; the URL changes only when the platform is rebuilt.
 
 ## Continuous integration
 
@@ -125,7 +129,7 @@ Every merge request runs a pipeline that must pass before merging ([ADR-0007](do
 | Images (if changed) | rootless BuildKit build, container scan (Trivy) with a CycloneDX SBOM; the security gate also fails on fixable image vulnerabilities rated High or above |
 | Sign (`main` only) | keyless cosign signature and signed SBOM attestation, verified in the same job |
 | Publish (`main` only) | verifies the signature, copies image, signature and SBOM to the Azure registry by digest, verifies again there |
-| Infra | `terraform fmt`/`validate` in MRs that touch `infra/` (no Azure access); on `main` a plan against the real state, then a **manual** apply of exactly that plan, followed by an empty-plan check and a health check of the public endpoint |
+| Infra | `terraform fmt`/`validate` of both layers in MRs that touch `infra/` (no Azure access); on `main` a plan per layer against its real state, then a **manual** apply of exactly that plan, followed by an empty-plan check (and for the apps a health check of the public endpoint); a manual, confirmed tear-down of the apps |
 | Release (`vX.Y.Z` tags) | verifies the signatures, then tags the images `main` built for that commit — no rebuild |
 
 `main` is protected. Test results, coverage and lint findings appear directly in the merge request. Dependencies and image digests are pinned and kept current by Renovate, which also opens fix MRs for known vulnerabilities ([ADR-0013](docs/adr/0013-container-images-and-supply-chain.md)). To verify a released image, see [SECURITY.md](SECURITY.md#verifying-an-image).
@@ -139,7 +143,7 @@ Every merge request runs a pipeline that must pass before merging ([ADR-0007](do
 - [x] GitLab CI: parent/child pipelines, coverage gates, dependency audits, SAST and secret detection with a security gate
 - [x] Hardened images, `docker compose`, container scanning, SBOM (CycloneDX), keyless cosign signing, digest pins with Renovate
 - [x] Terraform for Azure Container Apps, keyless deploy via GitLab OIDC, IaC scanning
-- [ ] Separate platform and app layers in Azure, with a tear-down job for the apps
+- [x] Separate platform and app layers in Azure, with a tear-down job for the apps; runbook from zero
 - [ ] Observability stack (OTel collector + Grafana) added to `docker compose`
 - [ ] Threat model (STRIDE) and OWASP LLM Top 10 mapping
 

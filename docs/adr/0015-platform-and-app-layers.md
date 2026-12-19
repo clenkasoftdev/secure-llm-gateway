@@ -1,6 +1,6 @@
 # ADR-0015: Platform and app layers
 
-- **Status:** Proposed (written alongside milestone v0.7.1; accepted at its release)
+- **Status:** Accepted (released with v0.7.1, 2026-12-19)
 - **Date:** 2026-12-19
 - **Supersedes:** the single Terraform state and resource group of [ADR-0014](0014-azure-container-apps-deployment.md), and its decision to ship without a tear-down job
 
@@ -21,7 +21,7 @@ Two Terraform root modules, each with its own state and resource group, separate
 
 - **The apps find the platform by name, not through its state.** Data sources read the environment and subnet by their fixed names, and the one registry and the one Key Vault in the platform group by type (a plan stops if there is not exactly one of each). The app layer never reads `platform.tfstate`: it can be planned, applied and destroyed on its own, and the platform's state stays out of its reach.
 - **Guards on the platform.** `prevent_destroy` on registry, Key Vault, workspace and environment: a change that would delete or replace one of them stops the plan. There is no pipeline job that destroys the platform; doing so is an Owner action in the runbook.
-- **Tear-down for the apps only.** `apps-destroy` (manual, with the confirmation variable) removes the two apps. The registry stays, so the next pipeline publishes and deploys again; the environment stays, so the URL does not change. Tested in both directions before the release.
+- **Tear-down for the apps only.** `apps-destroy` (manual) removes the two apps, after a confirmation: the job input `confirm` must be set to `destroy` in the job's start form. A job input, not a variable as first planned: this project lets no one set pipeline variables, which could override any CI variable, and job inputs exist for exactly this case. The registry stays, so the next pipeline publishes and deploys again; the environment stays, so the URL does not change. Tested in both directions before the release.
 - **The runtime identity belongs to the platform.** It lives in the platform group, so tearing down the apps never deletes it, nor its role assignments, which only an Owner could restore.
 - **Global names follow the platform group.** The suffix of the registry and Key Vault names is derived from the platform group's ID instead of the subscription. The same group always yields the same names, so a vault recovered after a deletion is found again. A group with another name yields new names, which cannot collide with a deleted vault whose name purge protection still reserves.
 - **One approval per release.** `apps-plan` does not wait for `platform-apply`: a manual job in its `needs` would make every release wait for two approvals. When both layers change, or on a first build, the platform is applied first and `apps-plan` retried (runbook).
