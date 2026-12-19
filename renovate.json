@@ -13,7 +13,6 @@
   ],
   "timezone": "Europe/Berlin",
   "schedule": ["* 0-6 * * 1"],
-  "updateNotScheduled": false,
   "rebaseWhen": "conflicted",
   "labels": ["dependencies"],
   "dependencyDashboard": {
@@ -78,6 +77,12 @@
       "matchDatasources": ["nuget"],
       "matchPackageNames": ["xunit.**", "coverlet.**", "Microsoft.Testing.**"],
       "groupName": ".NET test stack"
+    },
+    {
+      "description": "OpenTelemetry for .NET in one MR: the SDK, its instrumentation and exporters are released together and depend on matching versions. The Azure Monitor exporter builds on the same SDK.",
+      "matchDatasources": ["nuget"],
+      "matchPackageNames": ["OpenTelemetry", "OpenTelemetry.**", "Azure.Monitor.OpenTelemetry.**"],
+      "groupName": "OpenTelemetry (.NET)"
     },
     {
       "description": "Python dev tools in one MR.",

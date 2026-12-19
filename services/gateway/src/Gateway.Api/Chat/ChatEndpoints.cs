@@ -6,6 +6,7 @@ using Gateway.Api.RateLimiting;
 using Gateway.Core.Audit;
 using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
+using Gateway.Core.Telemetry;
 using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace Gateway.Api.Chat;
@@ -47,12 +48,14 @@ internal static partial class ChatEndpoints
 
         var started = time.GetTimestamp();
 
-        // The trace ID links this audit entry to the request's logs (and later to its distributed trace).
+        // The trace ID links this audit entry to the request's logs and its distributed trace.
         var traceId = Activity.Current?.TraceId.ToString() ?? httpContext.TraceIdentifier;
 
         if (!ChatRequestValidator.TryValidate(body, out var request, out var errors))
         {
-            audit.Write(AuditEvent.ForInvalidRequest(clientId, time.GetUtcNow(), time.GetElapsedTime(started), traceId));
+            var invalid = AuditEvent.ForInvalidRequest(clientId, time.GetUtcNow(), time.GetElapsedTime(started), traceId);
+            audit.Write(invalid);
+            GatewayTelemetry.RecordRequest(invalid.Outcome, clientId);
             return TypedResults.ValidationProblem(errors);
         }
 
@@ -60,7 +63,10 @@ internal static partial class ChatEndpoints
 
         // Every outcome is audited, refusals included: "who was turned away, and why" matters as much
         // as "who used what". The event carries metadata only (see AuditEvent).
-        audit.Write(AuditEvent.FromOutcome(clientId, outcome, time.GetUtcNow(), time.GetElapsedTime(started), traceId));
+        // The request metric uses the same outcome names, so audit trail and dashboards agree.
+        var auditEvent = AuditEvent.FromOutcome(clientId, outcome, time.GetUtcNow(), time.GetElapsedTime(started), traceId);
+        audit.Write(auditEvent);
+        GatewayTelemetry.RecordRequest(auditEvent.Outcome, clientId);
         var logger = loggerFactory.CreateLogger(typeof(ChatEndpoints));
 
         // Each outcome maps to exactly one status code, chosen so a client can tell what to do:

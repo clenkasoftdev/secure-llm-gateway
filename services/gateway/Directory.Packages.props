@@ -6,20 +6,24 @@
          package that arrives indirectly without referencing it in a project. -->
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
-
   <ItemGroup Label="Runtime">
+    <PackageVersion Include="Azure.Identity" Version="1.21.0" />
+    <PackageVersion Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.10.0" />
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.11.1" />
+    <PackageVersion Include="OpenTelemetry.Exporter.InMemory" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.22.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.22.0" />
   </ItemGroup>
-
   <ItemGroup Label="Transitive pins">
     <!-- JwtBearer → IdentityModel 8.x → Microsoft.Bcl.Cryptography. IdentityModel only requires
          10.0.2, which has a known high-severity vulnerability (NU1903, GHSA-jhxf-6qff-p2jg) and
          blocked the .NET 10 servicing update. Kept on the runtime's servicing level by Renovate. -->
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
-
- <ItemGroup Label="Testing">
+  <ItemGroup Label="Testing">
     <!-- Microsoft.Testing.Platform 2 (global.json). xunit.v3 4.x supports only MTP 2 and has a built-in
          JUnit report (replaces JunitXml.TestLogger). coverlet.MTP is coverlet for MTP (replaces
          coverlet.collector, which needs VSTest); 10.1.1 requires MTP >= 2.5.2, xunit.v3 4.0.4 brings 2.5.3.

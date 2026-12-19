@@ -10,6 +10,7 @@
        No Microsoft.NET.Test.Sdk or xunit.runner.visualstudio: both exist only for VSTest. -->
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="OpenTelemetry.Exporter.InMemory" />
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="coverlet.MTP" />
   </ItemGroup>
