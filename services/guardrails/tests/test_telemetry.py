@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import pytest
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+from opentelemetry.sdk.metrics.export import HistogramDataPoint, InMemoryMetricReader
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -101,6 +101,27 @@ def test_telemetry_never_contains_inspected_text(client: TestClient, telemetry: 
         assert not [text for text in texts if secret in text], secret
 
 
+def test_inspection_duration_uses_buckets_in_seconds(
+    client: TestClient, telemetry: Telemetry
+) -> None:
+    client.post("/v1/inspect", json={"direction": "input", "segments": ["Hello"]})
+
+    data = telemetry.metrics.get_metrics_data()
+    assert data is not None
+    points = [
+        point
+        for resource_metrics in data.resource_metrics
+        for scope_metrics in resource_metrics.scope_metrics
+        for metric in scope_metrics.metrics
+        if metric.name == "slg.guardrails.inspection.duration"
+        for point in metric.data.data_points
+    ]
+    assert points
+    # Sub-millisecond resolution, not the SDK's millisecond-style defaults (0, 5, 10, ...).
+    assert isinstance(points[0], HistogramDataPoint)
+    assert points[0].explicit_bounds[0] == pytest.approx(0.0005)
+
+
 def test_inspection_continues_the_gateways_trace(client: TestClient, telemetry: Telemetry) -> None:
     response = client.post(
         "/v1/inspect",
@@ -125,6 +146,8 @@ def test_inspection_continues_the_gateways_trace(client: TestClient, telemetry: 
     assert inspect_span.attributes is not None
     assert inspect_span.attributes["slg.guardrails.direction"] == "output"
     assert inspect_span.attributes["slg.guardrails.decision"] == "allow"
+    # Only the server span and ours: no ASGI "http receive" / "http send" spans.
+    assert sorted(span.name for span in spans) == ["POST /v1/inspect", "inspect"]
 
 
 def test_health_probes_produce_no_spans(client: TestClient, telemetry: Telemetry) -> None:

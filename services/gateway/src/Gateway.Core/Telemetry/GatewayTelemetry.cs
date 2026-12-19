@@ -35,8 +35,17 @@ public static class GatewayTelemetry
     // Name, unit and attributes from the OpenTelemetry GenAI semantic conventions, so that any
     // GenAI-aware backend reads it without configuration. The conventions are still marked
     // "development": names can change with a later version (ADR-0016).
+    // Bucket boundaries as the conventions recommend for this metric (powers of 4); .NET's defaults
+    // end at 10,000, below what one long prompt can use.
     private static readonly Histogram<long> TokenUsage = Meter.CreateHistogram<long>(
-        "gen_ai.client.token.usage", "{token}", "Tokens per provider call, by token type (input, output).");
+        "gen_ai.client.token.usage",
+        "{token}",
+        "Tokens per provider call, by token type (input, output).",
+        tags: null,
+        advice: new InstrumentAdvice<long>
+        {
+            HistogramBucketBoundaries = [1, 4, 16, 64, 256, 1_024, 4_096, 16_384, 65_536, 262_144, 1_048_576, 4_194_304],
+        });
 
     /// <summary>Counts one finished chat request. <paramref name="outcome"/> is the audit event's outcome.</summary>
     public static void RecordRequest(string outcome, string clientId) =>

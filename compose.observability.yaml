@@ -1,0 +1,70 @@
+# Local observability (ADR-0016): both services send traces, metrics and logs to grafana/otel-lgtm,
+# one container with an OpenTelemetry Collector, Prometheus, Tempo, Loki and Grafana.
+#
+#   docker compose -f compose.yaml -f compose.observability.yaml up --build -d
+#   http://127.0.0.1:3000   (opens on the "secure-llm-gateway" dashboard)
+#
+# A development tool next to the hardened stack, not part of it: the data lives in the container
+# only and is gone after "down". Without this file the services export nothing.
+# The image is large (about 0.5 GB) and Grafana needs a few hundred MB of memory.
+
+x-otlp: &otlp
+  # Standard OpenTelemetry variables, read by both services (TelemetrySetup.cs, telemetry.py).
+  # OTLP over HTTP on 4318, the same for .NET and Python.
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  # Metrics every 10 s instead of 60 s, so the dashboard reacts while you watch.
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
+
+# compose merges these into compose.yaml: environment and depends_on are added to the existing ones.
+services:
+  gateway:
+    environment: *otlp
+    depends_on:
+      lgtm:
+        condition: service_healthy   # so the first spans are not lost
+
+  guardrails:
+    environment: *otlp
+    depends_on:
+      lgtm:
+        condition: service_healthy
+
+  lgtm:
+    # Tag for readability, digest for immutability; Renovate updates both.
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    # internal:      where gateway and guardrails send telemetry; guardrails has no other network.
+    # observability: only to publish Grafana on this machine. Grafana also downloads one plugin
+    #                (grafana-llm-app) at startup, which the image adds unconditionally.
+    networks: [internal, observability]
+    ports:
+      - "127.0.0.1:3000:3000"        # Grafana, this machine only; OTLP ports are not published
+    environment:
+      # The image allows anonymous access as Admin. Editor is enough to view, explore and change
+      # dashboards; data sources, plugins and users stay out of reach.
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Editor
+      # No usage reporting, update checks or news from Grafana: telemetry off, as everywhere here.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/grafana/conf/provisioning/dashboards/custom/secure-llm-gateway.json
+    volumes:
+      - ./observability/grafana/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/custom.yaml:ro
+      - ./observability/grafana/secure-llm-gateway.json:/otel-lgtm/grafana/conf/provisioning/dashboards/custom/secure-llm-gateway.json:ro
+    # The image's own check: every component answers.
+    healthcheck:
+      test: ["CMD", "/otel-lgtm/docker/healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    pids_limit: 1024
+    restart: unless-stopped
+
+networks:
+  observability: {}

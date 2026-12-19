@@ -1,0 +1,10 @@
+# Grafana dashboard provisioning for grafana/otel-lgtm (compose.observability.yaml): loads every
+# dashboard file mounted into the "custom" folder at startup.
+apiVersion: 1
+
+providers:
+  - name: "secure-llm-gateway"
+    type: file
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/custom
+      foldersFromFilesStructure: false

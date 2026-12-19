@@ -31,6 +31,9 @@ from guardrails.models import Direction, InspectResponse
 SERVICE_NAME = "guardrails"
 INSTRUMENTATION_NAME = "guardrails"
 
+# From 0.5 ms to 2.5 s: inspections normally take about a millisecond, large ones longer.
+DURATION_BUCKETS = (0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5)
+
 
 @dataclass(frozen=True)
 class Providers:
@@ -126,10 +129,14 @@ class InspectionTelemetry:
             unit="{finding}",
             description="Findings by direction and type, as detected (never values).",
         )
+        # Bucket boundaries in seconds. The SDK's defaults (0, 5, 10 ... 10000) suit milliseconds:
+        # an inspection takes about a millisecond, so every value fell into the first bucket
+        # and percentiles came out as several seconds.
         self._duration = meter.create_histogram(
             "slg.guardrails.inspection.duration",
             unit="s",
             description="Time to inspect one request.",
+            explicit_bucket_boundaries_advisory=DURATION_BUCKETS,
         )
 
     def record(
