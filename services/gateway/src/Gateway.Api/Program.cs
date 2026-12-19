@@ -1,13 +1,14 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Gateway.Api.Authentication;
 using Gateway.Api.Chat;
+using Gateway.Api.Configuration;
+using Gateway.Api.Networking;
+using Gateway.Api.RateLimiting;
+using Gateway.Api.Telemetry;
 using Gateway.Core.Chat;
 using Gateway.Infrastructure;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-using Gateway.Api.Authentication;
-using Gateway.Api.RateLimiting;
-using Gateway.Api.Configuration;
-using Gateway.Api.Networking;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -46,6 +47,10 @@ builder.Services.AddScoped<ChatService>();
 builder.Services.AddGatewayAuthentication(builder.Configuration);
 builder.Services.AddGatewayRateLimiting(builder.Configuration);
 builder.Services.AddGatewayForwardedHeaders();
+
+// Traces, metrics and logs via OpenTelemetry. Exports only if a destination is configured
+// (Azure Monitor or an OTLP endpoint); otherwise nothing leaves the process (TelemetrySetup).
+builder.AddGatewayTelemetry();
 
 var app = builder.Build();
 

@@ -1,6 +1,7 @@
+using Gateway.Core.Budgets;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
-using Gateway.Core.Budgets;
+using Gateway.Core.Telemetry;
 
 namespace Gateway.Core.Chat;
 
@@ -32,8 +33,7 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
         // All messages go to guardrails in ONE call, so placeholder numbering is consistent
         // across the conversation: the same address is <EMAIL_1> in every message.
         var inputSegments = request.Messages.Select(m => m.Content).ToArray();
-        var input = await guardrails
-            .InspectAsync(InspectionDirection.Input, inputSegments, cancellationToken)
+        var input = await InspectAsync(InspectionDirection.Input, inputSegments, cancellationToken)
             .ConfigureAwait(false);
 
         // FAIL-CLOSED GATE. Proceeding requires a positive "Allowed". Blocked, Unavailable and any
@@ -59,22 +59,29 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
             .Select((message, i) => message with { Content = allowedInput.Segments[i] })
             .ToArray();
 
+        var providerRequest = new ProviderRequest(request.Model, redactedMessages, request.MaxOutputTokens);
         ProviderCompletion completion;
-        try
+
+        // One span for the provider call (OpenTelemetry GenAI conventions, no content).
+        using (var activity = GatewayTelemetry.StartProviderCall(provider.Name, providerRequest))
         {
-            completion = await provider
-                .CompleteAsync(new ProviderRequest(request.Model, redactedMessages, request.MaxOutputTokens), cancellationToken)
-                .ConfigureAwait(false);
-        }
-        // Every provider failure becomes one outcome (HTTP 502). Only the exception TYPE is kept:
-        // provider exceptions can contain response bodies that echo the prompt (ADR-0004).
-        // The filter is false when the caller cancelled, so cancellation propagates instead of
-        // being misreported as a provider failure.
+            try
+            {
+                completion = await provider.CompleteAsync(providerRequest, cancellationToken).ConfigureAwait(false);
+            }
+            // Every provider failure becomes one outcome (HTTP 502). Only the exception TYPE is kept:
+            // provider exceptions can contain response bodies that echo the prompt (ADR-0004).
+            // The filter is false when the caller cancelled, so cancellation propagates instead of
+            // being misreported as a provider failure.
 #pragma warning disable CA1031 // Any provider failure maps to one outcome; caller cancellation still propagates.
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
-        {
-            return new ChatOutcome.ProviderFailed(provider.Name, ex.GetType().Name);
+            {
+                GatewayTelemetry.ProviderFailed(activity, ex);
+                return new ChatOutcome.ProviderFailed(provider.Name, ex.GetType().Name);
+            }
+
+            GatewayTelemetry.ProviderSucceeded(activity, provider.Name, providerRequest.Model, completion, clientId);
         }
 
         // The provider has done the work: charge its ACTUAL usage now, before output inspection. If the
@@ -83,8 +90,7 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
 
         // Output is inspected too: a model can echo or invent sensitive data, and the caller must
         // get guardrails' version of the output, never the provider's raw output.
-        var output = await guardrails
-            .InspectAsync(InspectionDirection.Output, [completion.Content], cancellationToken)
+        var output = await InspectAsync(InspectionDirection.Output, [completion.Content], cancellationToken)
             .ConfigureAwait(false);
 
         // Same fail-closed gate as for input.
@@ -104,6 +110,17 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
             completion.Usage,
             allowedInput.Findings,
             allowedOutput.Findings));
+    }
+
+    // One span per inspection; the HTTP call to guardrails becomes its child, and guardrails
+    // continues the same trace (W3C traceparent).
+    private async Task<InspectionResult> InspectAsync(
+        InspectionDirection direction, IReadOnlyList<string> segments, CancellationToken cancellationToken)
+    {
+        using var activity = GatewayTelemetry.StartInspection(direction);
+        var result = await guardrails.InspectAsync(direction, segments, cancellationToken).ConfigureAwait(false);
+        GatewayTelemetry.EndInspection(activity, direction, result);
+        return result;
     }
 
     // Unknown result types map to "unavailable", never to "allowed": the safe default.
