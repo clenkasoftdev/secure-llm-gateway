@@ -66,6 +66,27 @@ resource "azurerm_container_app" "guardrails" {
       cpu    = 0.25
       memory = "0.5Gi"
 
+      # Telemetry (TelemetrySetup.cs, telemetry.py; ADR-0016): with a connection string set, the app
+      # exports to Azure Monitor with its managed identity; AZURE_CLIENT_ID names which one. The
+      # connection string is not a credential here: Application Insights accepts Entra ID tokens
+      # only. Terraform marks it sensitive, so plans do not print it.
+      env {
+        name  = "APPLICATIONINSIGHTS_CONNECTION_STRING"
+        value = data.azurerm_application_insights.main.connection_string
+      }
+
+      env {
+        name  = "AZURE_CLIENT_ID"
+        value = data.azurerm_user_assigned_identity.runtime.client_id
+      }
+
+      # The Azure Monitor exporters also report their own usage ("statsbeat") to Microsoft by
+      # default. Off, like every other product telemetry in this project.
+      env {
+        name  = "APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"
+        value = "true"
+      }
+
       # Generous on start (cold start after scale to zero), strict afterwards.
       startup_probe {
         transport               = "HTTP"
@@ -149,6 +170,22 @@ resource "azurerm_container_app" "gateway" {
       volume_mounts {
         name = "secrets"
         path = "/run/secrets"
+      }
+
+      # Telemetry: as for guardrails above.
+      env {
+        name  = "APPLICATIONINSIGHTS_CONNECTION_STRING"
+        value = data.azurerm_application_insights.main.connection_string
+      }
+
+      env {
+        name  = "AZURE_CLIENT_ID"
+        value = data.azurerm_user_assigned_identity.runtime.client_id
+      }
+
+      env {
+        name  = "APPLICATIONINSIGHTS_STATSBEAT_DISABLED_ALL"
+        value = "true"
       }
 
       env {

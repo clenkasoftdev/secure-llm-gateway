@@ -8,6 +8,11 @@ output "key_vault_name" {
   value       = azurerm_key_vault.main.name
 }
 
+output "application_insights_name" {
+  description = "Application Insights; the apps send their telemetry there (Entra ID only)."
+  value       = azurerm_application_insights.main.name
+}
+
 output "environment_default_domain" {
   description = "Default domain of the Container Apps environment; the gateway's URL is https://gateway.<this>."
   value       = azurerm_container_app_environment.main.default_domain

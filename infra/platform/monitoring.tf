@@ -21,3 +21,27 @@ resource "azurerm_log_analytics_workspace" "main" {
     prevent_destroy = true
   }
 }
+
+# Application Insights for the apps' traces, metrics and logs (ADR-0016). Workspace-based: the data
+# is stored in the workspace above, under its retention and daily cap, with no separate bill.
+resource "azurerm_application_insights" "main" {
+  name                = "appi-slg-prod"
+  location            = var.location
+  resource_group_name = data.azurerm_resource_group.platform.name
+  workspace_id        = azurerm_log_analytics_workspace.main.id
+  application_type    = "other"
+
+  # Entra ID only: telemetry is accepted with a token of an identity that holds Monitoring Metrics
+  # Publisher (id-slg-runtime, bootstrap.sh), never with the instrumentation key alone. That makes
+  # the connection string the apps receive an address, not a credential. Azure Policy enforces it.
+  local_authentication_enabled = false
+
+  # Application Insights has a cap and a retention of its own; the same as the workspace's.
+  daily_data_cap_in_gb = var.log_daily_quota_gb
+  retention_in_days    = 30
+
+  # Client IP addresses are masked before they are stored (the default, set as a statement).
+  ip_masking_enabled = true
+
+  tags = local.tags
+}

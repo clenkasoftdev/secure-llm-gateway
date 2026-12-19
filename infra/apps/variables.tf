@@ -35,6 +35,12 @@ variable "subnet_name" {
   default     = "snet-apps"
 }
 
+variable "application_insights_name" {
+  description = "Application Insights of the platform layer; both apps send their telemetry there."
+  type        = string
+  default     = "appi-slg-prod"
+}
+
 variable "gateway_image" {
   description = "Gateway image in ACR, by digest. Set by the pipeline (TF_VAR_gateway_image from publish-gateway-image)."
   type        = string
