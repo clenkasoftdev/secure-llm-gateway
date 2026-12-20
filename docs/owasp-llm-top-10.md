@@ -1,7 +1,7 @@
 # OWASP Top 10 for LLM Applications 2026: mapping
 
 - **Reference:** [OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/), published by the OWASP GenAI Security Project on 4 August 2026. Canonical text per entry: [GitHub, `2026/final/`](https://github.com/GenAI-Security-Project/GenAI-LLM-Top10/tree/main/2026/final).
-- **System version:** v0.8.0 (December 2026).
+- **System version:** v1.0.0 (December 2026).
 - **Purpose:** check that the [threat model](threat-model.md) misses nothing specific to LLM applications. Threat IDs (`T-GW-11` and so on) and residual risks refer to that document; the evidence for each mitigation is there.
 - **Review:** together with the threat model, and when OWASP publishes a new edition.
 

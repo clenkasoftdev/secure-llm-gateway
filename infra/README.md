@@ -8,7 +8,8 @@ infra/
 │   ├── gitlab-oidc-subject.sh   # once: GitLab ID tokens with an immutable subject
 │   └── bootstrap.sh             # Azure setup by a subscription Owner (idempotent)
 ├── tools/
-│   └── azure-key.sh             # the gateway's pepper and API key into Key Vault
+│   ├── azure-key.sh             # the gateway's pepper and API key into Key Vault
+│   └── registry-orphans.sh      # finds (and on request deletes) orphaned signature tags in GitLab's registry
 ├── platform/                    # long-lived: everything the apps run on (state platform.tfstate)
 │   ├── versions.tf, providers.tf, main.tf, variables.tf, outputs.tf
 │   ├── network.tf               # VNet, delegated subnet, NSG with the outbound allow list
