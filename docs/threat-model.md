@@ -1,7 +1,7 @@
 # Threat model
 
 - **Method:** STRIDE per element on a data flow diagram, a short privacy review borrowed from LINDDUN, and a separate mapping against the OWASP Top 10 for LLM Applications. See [Methods](#methods) below.
-- **System version:** v0.8.0 (December 2026), as deployed in Azure and run locally with `docker compose`.
+- **System version:** v1.0.0 (December 2026), as deployed in Azure and run locally with `docker compose`.
 - **Review:** with every ADR that changes a component, a data flow or a trust boundary, and at least once per release. Last review: 2026-12-20.
 
 Every mitigation below points to its **evidence**: the ADR that decided it, and the code, configuration or test that shows it exists. A mitigation without evidence is marked as such.
@@ -41,7 +41,7 @@ secure-llm-gateway sits between business applications and LLM providers: it auth
 - The internals of LLM providers: what they do with redacted prompts is governed by contract, not by this system.
 - The business applications calling the gateway, and what they do with completions.
 - Developer workstations (WSL, dev container). They are hardened separately; this model assumes a developer's machine is not compromised. A compromised workstation is equivalent to attacker X6 (section 3).
-- Real providers: only the Mock provider exists in v0.8.0. Threats that apply once a real provider is added are listed and marked *future*.
+- Real providers: only the Mock provider exists in v1.0.0. Threats that apply once a real provider is added are listed and marked *future*.
 
 ## 2. Assets
 

@@ -54,12 +54,12 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 │   ├── threat-model.md   # STRIDE threat model, residual risks
 │   ├── owasp-llm-top-10.md  # OWASP Top 10 for LLM Applications 2026 mapping
 │   ├── adr/              # architecture decision records
-│   └── runbooks/         # step-by-step operations: Azure from scratch, tear-down
+│   └── runbooks/         # step-by-step operations: Azure from scratch, release, GitHub mirror
 ├── services/
 │   ├── gateway/          # .NET 10 public API
 │   └── guardrails/       # Python 3.13 internal inspection service
 ├── .devcontainer/        # hardened dev container: .NET 10, Python 3.13, Claude Code, egress firewall
-└── infra/                # Terraform in two layers (platform, apps), bootstrap, Key Vault tool
+└── infra/                # Terraform in two layers (platform, apps), bootstrap, operator tools
 ```
 
 ## Quick start
