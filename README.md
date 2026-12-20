@@ -1,10 +1,12 @@
 # secure-llm-gateway
 
-A small, production-grade gateway that sits between business applications and LLM providers and enforces **security, privacy and cost controls** before any prompt leaves the organisation.
+A small gateway, built to production standards, that sits between business applications and LLM providers and enforces **security, privacy and cost controls** before any prompt leaves the organisation.
 
 > **Why this exists:** teams adopting LLMs typically call provider APIs directly from each app. That scatters API keys, leaks PII into third-party logs, and makes cost and abuse invisible. This gateway centralises those concerns behind one API, with guardrails that **fail closed**.
 
-[![pipeline](https://gitlab.com/clenkasoft/secure-llm-gateway/badges/main/pipeline.svg)](https://gitlab.com/clenkasoft/secure-llm-gateway/-/pipelines)
+[![pipeline](https://gitlab.com/clenkasoft/secure-llm-gateway/badges/main/pipeline.svg)](#continuous-integration)
+
+**Status:** v1.0, a reference implementation maintained by one person. The gateway, guardrails, CI, signed images and the Azure deployment are complete and tested; only the **Mock** provider exists so far, so it runs without any LLM account. Its threats and remaining risks are documented in the [threat model](docs/threat-model.md).
 
 ---
 
@@ -12,7 +14,7 @@ A small, production-grade gateway that sits between business applications and LL
 
 | Capability | Where |
 |---|---|
-| Single `POST /v1/chat` API, provider-agnostic (Azure OpenAI, Anthropic, **Mock**) | Gateway (.NET) |
+| Single `POST /v1/chat` API behind a provider interface; **Mock** provider today, Azure OpenAI and Anthropic planned | Gateway (.NET) |
 | Client authentication: API keys (HMAC-hashed at rest) or Entra ID JWT | Gateway |
 | Per-client rate limiting and token / cost budgets | Gateway |
 | PII detection & redaction (e-mail, IBAN with mod-97, card numbers with Luhn, phone) | Guardrails (Python) |
@@ -33,7 +35,7 @@ flowchart LR
         gw -->|inspect input / output<br/>internal only| gr
     end
 
-    gw -->|redacted prompt| llm[(LLM provider<br/>Azure OpenAI / Anthropic / Mock)]
+    gw -->|redacted prompt| llm[(LLM provider<br/>Mock today)]
     gw -.->|traces, metrics, logs<br/>no content| otel[(Grafana locally ·<br/>Application Insights in Azure)]
     gr -.-> otel
 ```
@@ -49,6 +51,8 @@ Details: [docs/architecture.md](docs/architecture.md) · Decisions: [docs/adr/](
 ├── contracts/            # OpenAPI contracts — the source of truth between services
 ├── docs/
 │   ├── architecture.md   # context, containers, request flow, deployment view
+│   ├── threat-model.md   # STRIDE threat model, residual risks
+│   ├── owasp-llm-top-10.md  # OWASP Top 10 for LLM Applications 2026 mapping
 │   ├── adr/              # architecture decision records
 │   └── runbooks/         # step-by-step operations: Azure from scratch, tear-down
 ├── services/
@@ -125,7 +129,7 @@ Both services run as Azure Container Apps in West Europe, deployed by the pipeli
 - **Secrets stay out of code, CI and Terraform state.** The pepper and API key hashes are written straight to Key Vault (RBAC, purge protection, reachable only from the apps' subnet, every access logged) and reach the gateway as mounted files.
 - **Two layers, rebuildable from zero.** A long-lived platform (network, registry, Key Vault, logs, environment) and the disposable apps, each with its own Terraform state and resource group. The apps can be torn down and redeployed under the same URL; the whole deployment has been rebuilt from the bootstrap by following the runbook.
 
-Live: `https://gateway.ambitiousglacier-6c6ab552.westeurope.azurecontainerapps.io`. `/healthz` answers without a key, `/v1/chat` needs one; the URL changes only when the platform is rebuilt.
+Live: `https://gateway.ambitiousglacier-6c6ab552.westeurope.azurecontainerapps.io`. `/healthz` answers without a key, `/v1/chat` needs one and no keys are issued publicly: to try the API, run it locally as above. The URL changes only when the platform is rebuilt.
 
 ## Continuous integration
 
@@ -155,11 +159,25 @@ Every merge request runs a pipeline that must pass before merging ([ADR-0007](do
 - [x] Terraform for Azure Container Apps, keyless deploy via GitLab OIDC, IaC scanning
 - [x] Separate platform and app layers in Azure, with a tear-down job for the apps; runbook from zero
 - [x] OpenTelemetry in both services, without content; Grafana locally, Application Insights (Entra ID only) in Azure
-- [ ] Threat model (STRIDE) and OWASP LLM Top 10 mapping
+- [x] Threat model (STRIDE) and OWASP Top 10 for LLM Applications 2026 mapping
+
+Next, taken from the [residual risks](docs/threat-model.md#7-residual-risks-ranked):
+
+- [ ] A real provider (Azure OpenAI with managed identity), with no-train / no-retain terms
+- [ ] Named-entity detection for names and addresses, behind the same detector interface
+- [ ] Service-to-service authentication between gateway and guardrails
+- [ ] Rate limits and budgets in a shared store, so they hold across replicas
 
 ## Security
 
-See [SECURITY.md](SECURITY.md). This is a reference implementation; review it against your own threat model before production use.
+| Document | What it answers |
+|---|---|
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability, the security design in short, how to verify an image, known limitations |
+| [Threat model](docs/threat-model.md) | What can go wrong (STRIDE per element), what prevents it, with evidence, and what risk remains |
+| [OWASP LLM Top 10 mapping](docs/owasp-llm-top-10.md) | How each of the ten LLM-specific risks applies to the gateway |
+| [ADRs](docs/adr/) | Why each design decision was made, and what was rejected |
+
+This is a reference implementation; review it against your own threat model before production use.
 
 ## License
 

@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please **do not** open a public issue. Report vulnerabilities via GitLab's confidential issues (tick *"This issue is confidential"*) or by e-mail to the maintainer listed on the project page. You will receive an acknowledgement within 5 working days.
+Please **do not** open a public issue. Report vulnerabilities by e-mail to **security@clenkasoft.com**, or as a GitLab confidential issue (tick *"This issue is confidential"*). You will receive an acknowledgement within 5 working days.
 
 ## Security design summary
 
@@ -26,7 +26,7 @@ Please **do not** open a public issue. Report vulnerabilities via GitLab's confi
 Released images are in this project's container registry, tagged with the version. A valid signature proves that the image was built by this project's pipeline on `main`:
 
 ```bash
-image=registry.gitlab.com/clenkasoft/secure-llm-gateway/gateway:v0.7.0   # or .../guardrails:v0.7.0
+image=registry.gitlab.com/clenkasoft/secure-llm-gateway/gateway:v1.0.0   # or .../guardrails:v1.0.0
 identity='https://gitlab.com/clenkasoft/secure-llm-gateway//.gitlab-ci.yml@refs/heads/main'
 
 cosign verify "$image" \
@@ -37,7 +37,7 @@ cosign verify-attestation "$image" --type cyclonedx \
   --certificate-identity "$identity" --certificate-oidc-issuer https://gitlab.com
 ```
 
-The registry is private until the project becomes public (v1.0); until then, pulling needs a GitLab login with access to the project.
+Pulling and verifying need no GitLab login. The certificate identity pins the project path, the pipeline file and the branch: an image signed by a fork, another branch or another project fails verification.
 
 ## Known limitations
 
@@ -48,7 +48,7 @@ The registry is private until the project becomes public (v1.0); until then, pul
 - Per-IP rate limiting of unauthenticated requests needs the real client address. The gateway reads `X-Forwarded-For` only from configured proxy networks (in Azure: the apps' subnet), and only the entry the proxy added. Behind another proxy that is not configured, all such requests share the proxy's bucket.
 - API keys are bearer credentials: whoever holds a key can use it until it is removed from configuration. Rotating the pepper invalidates all keys ([ADR-0011](docs/adr/0011-api-key-authentication.md)). In Azure a changed key or pepper takes effect only after the gateway restarts.
 - SAST (Semgrep) cannot fully parse C# 12 primary constructors; a few declarations are only partly analysed. The .NET analyzers in the build cover C# with the real compiler.
-- Secret Detection scans each merge request's commits, not the whole history. A full-history scan is part of the release checklist before the repository is made public.
+- Secret Detection scans each merge request's commits, not the whole history. Before the project became public, Gitleaks scanned every commit on every branch, tag and merge request ref, and the issues, merge requests and their comments, without findings (December 2026). That scan is not repeated automatically.
 - There is no scheduled re-scan. New CVEs in transitive NuGet packages and in the OS packages of released images surface at the next pipeline (any merge request or base-image update), not when they are published ([ADR-0013](docs/adr/0013-container-images-and-supply-chain.md)).
 - The container scan ignores vulnerabilities without an available fix; they are listed in the scanner output and the SBOM, but do not fail the pipeline.
 - Signatures are recorded in Sigstore's public transparency log: the project path, branch, commit and pipeline ID of each signed image are public.
@@ -59,6 +59,6 @@ The registry is private until the project becomes public (v1.0); until then, pul
 - The Python Azure Monitor exporter (`azure-monitor-opentelemetry-exporter`) is still a beta release, and it pins the OpenTelemetry SDK version guardrails can use. Both are pinned by the lock file and updated together; Microsoft's own stable distribution depends on the same beta.
 - Telemetry contains the API client ID (a configured name, e.g. `local-dev`) as a metric attribute, for token usage per client. It identifies a client application, not a person.
 - The local observability backend (`compose.observability.yaml`, development only) gives anonymous **Editor** access to Grafana on `127.0.0.1:3000`, and Grafana downloads one plugin at startup; its usage reporting and update checks are off. It is not part of the hardened stack and not deployed.
-- Pipeline logs show Azure identifiers (tenant, subscription, client ID). They are not secrets; job logs will be restricted to project members before the project becomes public.
+- Pipeline logs show Azure identifiers (tenant, subscription, client ID). They are not secrets, but job logs and artifacts are visible to project members only.
 
 The threats behind these decisions, their mitigations and the remaining risks are in the [threat model](docs/threat-model.md) (STRIDE). The [OWASP Top 10 for LLM Applications 2026 mapping](docs/owasp-llm-top-10.md) checks the LLM-specific risks against it.
