@@ -61,4 +61,4 @@ The registry is private until the project becomes public (v1.0); until then, pul
 - The local observability backend (`compose.observability.yaml`, development only) gives anonymous **Editor** access to Grafana on `127.0.0.1:3000`, and Grafana downloads one plugin at startup; its usage reporting and update checks are off. It is not part of the hardened stack and not deployed.
 - Pipeline logs show Azure identifiers (tenant, subscription, client ID). They are not secrets; job logs will be restricted to project members before the project becomes public.
 
-A STRIDE threat model and an OWASP Top 10 for LLM Applications mapping will be added under `docs/`.
+The threats behind these decisions, their mitigations and the remaining risks are in the [threat model](docs/threat-model.md) (STRIDE). A mapping against the OWASP Top 10 for LLM Applications follows.
