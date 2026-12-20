@@ -37,6 +37,16 @@ cosign verify-attestation "$image" --type cyclonedx \
   --certificate-identity "$identity" --certificate-oidc-issuer https://gitlab.com
 ```
 
+Without `cosign` installed, the same check runs in a throwaway container with Alpine's `cosign` package, the way the pipeline does it:
+
+```bash
+docker run --rm -e image="$image" -e identity="$identity" alpine:3.22 sh -c '
+  apk add --no-cache -q cosign &&
+  cosign verify "$image" --certificate-identity "$identity" --certificate-oidc-issuer https://gitlab.com >/dev/null &&
+  cosign verify-attestation "$image" --type cyclonedx --certificate-identity "$identity" --certificate-oidc-issuer https://gitlab.com >/dev/null &&
+  echo "signature and SBOM attestation valid"'
+```
+
 Pulling and verifying need no GitLab login. The certificate identity pins the project path, the pipeline file and the branch: an image signed by a fork, another branch or another project fails verification.
 
 ## Known limitations

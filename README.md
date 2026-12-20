@@ -4,8 +4,6 @@ A small gateway, built to production standards, that sits between business appli
 
 > **Why this exists:** teams adopting LLMs typically call provider APIs directly from each app. That scatters API keys, leaks PII into third-party logs, and makes cost and abuse invisible. This gateway centralises those concerns behind one API, with guardrails that **fail closed**.
 
-[![pipeline](https://gitlab.com/clenkasoft/secure-llm-gateway/badges/main/pipeline.svg)](#continuous-integration)
-
 **Status:** v1.0, a reference implementation maintained by one person. The gateway, guardrails, CI, signed images and the Azure deployment are complete and tested; only the **Mock** provider exists so far, so it runs without any LLM account. Its threats and remaining risks are documented in the [threat model](docs/threat-model.md).
 
 ---
