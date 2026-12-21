@@ -6,7 +6,7 @@ A small gateway, built to production standards, that sits between business appli
 
 **Status:** v1.0, a reference implementation maintained by one person. The gateway, guardrails, CI, signed images and the Azure deployment are complete and tested; only the **Mock** provider exists so far, so it runs without any LLM account. Its threats and remaining risks are documented in the [threat model](docs/threat-model.md).
 
-This project lives on [GitLab](https://gitlab.com/clenkasoft/secure-llm-gateway); [GitHub](https://github.com/clenkasoftdev/secure-llm-gateway) has a read-only mirror. Issues and merge requests go to GitLab.
+This project lives on [GitLab](https://gitlab.com/clenkasoft/secure-llm-gateway); [GitHub](https://github.com/clenkasoftdev/secure-llm-gateway) has a read-only mirror. Issues and merge requests go to GitLab: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ---
 

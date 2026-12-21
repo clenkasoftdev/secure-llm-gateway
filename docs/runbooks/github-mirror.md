@@ -8,6 +8,8 @@ GitLab is the source of truth. [github.com/clenkasoftdev/secure-llm-gateway](htt
 - **Credential:** an SSH key pair that GitLab generated for this mirror. The private key never leaves GitLab; the public key is a **deploy key with write access** on the GitHub repository, valid for that repository only.
 - **Host key:** GitHub's host keys were checked against [GitHub's published fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) when the mirror was created.
 - **GitHub repository:** Issues, Projects, Discussions, Wiki and Actions are off; the description points to GitLab. Pull requests cannot be switched off on GitHub; the README says where contributions go.
+- **Releases:** the mirror carries the version tags, not GitLab's release entries (notes, image digests); releases are published on GitLab only.
+- **Contributions:** [CONTRIBUTING.md](../../CONTRIBUTING.md) sends contributors to GitLab, and `.github/pull_request_template.md` says the same to anyone who opens a pull request on GitHub.
 - **Commit signatures:** GitHub verifies the authors' commits against the signing keys registered in the author's GitHub account, so every key used for signing must be registered there as a *Signing Key*, not only on GitLab. Merge commits created by GitLab's merge button are unsigned on both sides.
 
 ## Check
