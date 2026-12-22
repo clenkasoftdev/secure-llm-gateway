@@ -17,3 +17,13 @@ output "environment_default_domain" {
   description = "Default domain of the Container Apps environment; the gateway's URL is https://gateway.<this>."
   value       = azurerm_container_app_environment.main.default_domain
 }
+
+output "openai_endpoint" {
+  description = "Endpoint of the Azure OpenAI account; the gateway calls <this>openai/v1/ with Entra ID."
+  value       = azurerm_cognitive_account.openai.endpoint
+}
+
+output "openai_deployment_name" {
+  description = "Name of the model deployment the gateway's allowlist points to."
+  value       = azurerm_cognitive_deployment.chat.name
+}

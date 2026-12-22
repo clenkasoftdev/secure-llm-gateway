@@ -32,15 +32,15 @@ Step-by-step instructions for building everything from zero, tearing it down and
 | Resource group | Contents | Managed by |
 |---|---|---|
 | `rg-slg-tfstate` | Terraform state (storage account, container `tfstate`), identity `id-slg-deploy` and its GitLab trust | `bootstrap.sh`, protected by a delete lock |
-| `rg-slg-prod-platform` | Platform: network, registry, Key Vault, logs, Container Apps environment; identity `id-slg-runtime` | resources: Terraform (pipeline); group, identity, roles: `bootstrap.sh` |
+| `rg-slg-prod-platform` | Platform: network, registry, Key Vault, logs, Container Apps environment, Azure OpenAI with its model deployment; identity `id-slg-runtime` | resources: Terraform (pipeline); group, identity, roles: `bootstrap.sh` |
 | `rg-slg-prod-apps` | The two container apps | resources: Terraform (pipeline); group and roles: `bootstrap.sh` |
 
-Platform resources carry `prevent_destroy`: registry, Key Vault, workspace and environment. A change that would delete or replace one of them stops the plan instead. The apps find the platform by its resource names (environment, subnet, the one registry and the one vault in the platform group), not by reading its Terraform state.
+Platform resources carry `prevent_destroy`: registry, Key Vault, workspace, environment and the Azure OpenAI account. A change that would delete or replace one of them stops the plan instead. The apps find the platform by its resource names (environment, subnet, the one registry and the one vault in the platform group), not by reading its Terraform state.
 
 | Identity | Used by | Roles |
 |---|---|---|
 | `id-slg-deploy` | GitLab pipeline on `main` | `Contributor` on `rg-slg-prod-platform` and `rg-slg-prod-apps`; `AcrPush` on `rg-slg-prod-platform`; `Storage Blob Data Contributor` on the state container. **No** right to assign roles. |
-| `id-slg-runtime` | both container apps | `AcrPull`, `Key Vault Secrets User` and `Monitoring Metrics Publisher` (telemetry to Application Insights) on `rg-slg-prod-platform` |
+| `id-slg-runtime` | both container apps | `AcrPull`, `Key Vault Secrets User`, `Monitoring Metrics Publisher` (telemetry to Application Insights) and `Cognitive Services OpenAI User` (inference calls to Azure OpenAI, ADR-0017) on `rg-slg-prod-platform` |
 | you | setting secrets | `Key Vault Secrets Officer` on `rg-slg-prod-platform` (in addition to Owner) |
 
 All role assignments are made once by the bootstrap. The pipeline can change resources in both groups, but cannot grant itself or anyone else access.
@@ -53,9 +53,10 @@ Built-in Azure Policies with effect **Deny** stop the pipeline from weakening se
 | `deny-acr-anonymous` | anonymous pulls from the registry |
 | `deny-kv-access-pol` | a Key Vault using access policies instead of RBAC (with access policies, `Contributor` could grant itself secret access) |
 | `deny-appi-local-auth` | Application Insights accepting telemetry without Entra ID (local authentication with the instrumentation key) |
+| `deny-ai-local-auth` | an Azure AI services account (Azure OpenAI) that accepts API keys instead of Entra ID only |
 | `deny-ca-no-identity` | a container app without a managed identity (on both groups) |
 
-The first four are assigned on `rg-slg-prod-platform`, where registry, Key Vault and Application Insights live.
+All but `deny-ca-no-identity` are assigned on `rg-slg-prod-platform`, where registry, Key Vault, Application Insights and Azure OpenAI live.
 
 ## Bootstrap
 
@@ -95,7 +96,7 @@ After the first `platform-apply`, one more, from its output `registry_login_serv
 ### What it creates
 
 - **Resource providers** registered on the subscription (`Microsoft.App`, `Microsoft.ContainerRegistry`, `Microsoft.KeyVault`, `Microsoft.Network`, …): the deploy identity has no subscription-wide rights to do that itself.
-- **State storage** without account keys (Entra ID only), without public blob access, TLS 1.2 minimum, with versioning and 30 days of soft delete.
+- **State storage** without account keys (Entra ID only), without public blob access, TLS 1.2 minimum, with versioning and 30 days of soft delete. A lifecycle rule deletes previous state versions after 90 days; the current version of a state is never touched.
 - **`id-slg-deploy`** with one federated credential: issuer `https://gitlab.com`, subject `project_id:<id>:ref_type:branch:ref:main`, audience `api://AzureADTokenExchange`. Only pipelines on `main` of this project can use it; merge request pipelines never get an Azure token.
 - **The resource groups** `rg-slg-prod-platform` and `rg-slg-prod-apps`. They are not managed by Terraform: the deploy identity has no subscription-wide rights to create them.
 - **`id-slg-runtime`** for the apps, in the platform group, so that tearing down the apps keeps it and its roles; the role assignments and the policy assignments listed above.
@@ -153,6 +154,24 @@ bash infra/bootstrap/bootstrap.sh <subscription-id> <gitlab-project-id>   # puts
 ```
 
 To remove everything: see the runbook, *Tear down everything*.
+
+### Temporary access to the state
+
+Only `id-slg-deploy` can read or write the state. If you ever need to look at or clean up the state container yourself, give yourself a role on that container only, and remove it again afterwards. Creating the assignment works despite the lock; **removing it needs the lock lifted for a moment**:
+
+```bash
+scope="$(az storage account show -n <state-account> -g rg-slg-tfstate --query id -o tsv)/blobServices/default/containers/tfstate"
+me=$(az ad signed-in-user show --query id -o tsv)
+az role assignment create --assignee-object-id "$me" --assignee-principal-type User \
+  --role "Storage Blob Data Contributor" --scope "$scope" --output none
+# ... wait a few minutes for the role to take effect, then use --auth-mode login ...
+az lock delete --name protect-state --resource-group rg-slg-tfstate \
+  && az role assignment delete --assignee "$me" --role "Storage Blob Data Contributor" --scope "$scope"
+az lock create --name protect-state --resource-group rg-slg-tfstate --lock-type CanNotDelete \
+  --notes "Terraform state and deploy identity of secure-llm-gateway" --output none
+```
+
+The last command runs on its own line, so the lock comes back even if removing the role fails.
 
 ## Stopping and tearing down
 

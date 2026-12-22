@@ -39,6 +39,11 @@ resource "azurerm_subnet" "apps" {
   service_endpoint {
     service = "Microsoft.KeyVault"
   }
+
+  # The same for Azure OpenAI (openai.tf): its firewall admits exactly this subnet. Free.
+  service_endpoint {
+    service = "Microsoft.CognitiveServices"
+  }
 }
 
 # Outbound allow list: exactly what Microsoft documents as required for a workload profile

@@ -69,8 +69,10 @@ assign() {  # assign <principal-id> <principal-type> <role> <scope>
 
 # ---- Resource providers (subscription scope; the deploy identity cannot register them) -------
 # Microsoft.Insights: Application Insights and the diagnostic settings (ADR-0016).
+# Microsoft.CognitiveServices: Azure OpenAI (ADR-0017).
 for ns in Microsoft.App Microsoft.OperationalInsights Microsoft.Insights Microsoft.ContainerRegistry \
-          Microsoft.KeyVault Microsoft.Network Microsoft.ManagedIdentity Microsoft.Storage; do
+          Microsoft.KeyVault Microsoft.Network Microsoft.ManagedIdentity Microsoft.Storage \
+          Microsoft.CognitiveServices; do
   log "provider $ns"
   az provider register --namespace "$ns" --wait --output none
 done
@@ -99,6 +101,22 @@ az storage account blob-service-properties update --account-name "$state_account
 # container-rm: created through Azure Resource Manager, so no data-plane role and no key needed.
 az storage container-rm create --storage-account "$state_account" --resource-group "$state_rg" \
   --name "$state_container" --public-access off --output none
+# Every Terraform run adds versions of a state blob (taking and releasing the lock writes its
+# metadata; an apply writes the state), and versioning keeps them forever unless told otherwise.
+# Previous versions older than 90 days are deleted; the current version of a state never is.
+# Applied through Azure Resource Manager like everything here: no data-plane access needed.
+az storage account management-policy create --account-name "$state_account" \
+  --resource-group "$state_rg" --output none --policy '{
+    "rules": [{
+      "enabled": true,
+      "name": "expire-old-state-versions",
+      "type": "Lifecycle",
+      "definition": {
+        "actions": { "version": { "delete": { "daysAfterCreationGreaterThan": 90 } } },
+        "filters": { "blobTypes": ["blockBlob"], "prefixMatch": ["'"$state_container"'/"] }
+      }
+    }]
+  }'
 container_id="$(az storage account show --name "$state_account" --resource-group "$state_rg" \
   --query id -o tsv)/blobServices/default/containers/$state_container"
 
@@ -138,12 +156,15 @@ assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$p
 assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$apps_rg_id"
 assign "$deploy_principal"  ServicePrincipal "AcrPush"                       "$platform_rg_id"
 assign "$deploy_principal"  ServicePrincipal "Storage Blob Data Contributor" "$container_id"
-# Runtime identity: only on the platform, where the registry, Key Vault and Application Insights
-# are. "Monitoring Metrics Publisher" is the role Application Insights requires for Entra ID
-# ingestion; despite its name it covers traces and logs too (ADR-0016).
+# Runtime identity: only on the platform, where the registry, Key Vault, Application Insights and
+# Azure OpenAI are. "Monitoring Metrics Publisher" is the role Application Insights requires for
+# Entra ID ingestion; despite its name it covers traces and logs too (ADR-0016).
+# "Cognitive Services OpenAI User": inference calls only, no deployments, no keys (ADR-0017).
+# Assigned on the group, before the account exists, like the others; the group holds one account.
 assign "$runtime_principal" ServicePrincipal "AcrPull"                       "$platform_rg_id"
 assign "$runtime_principal" ServicePrincipal "Key Vault Secrets User"        "$platform_rg_id"
 assign "$runtime_principal" ServicePrincipal "Monitoring Metrics Publisher"  "$platform_rg_id"
+assign "$runtime_principal" ServicePrincipal "Cognitive Services OpenAI User" "$platform_rg_id"
 # You: to set the pepper and API key hashes in Key Vault (Owner alone cannot read or write secrets).
 assign "$me"                User             "Key Vault Secrets Officer"     "$platform_rg_id"
 
@@ -163,6 +184,7 @@ policy "$platform_rg_id" deny-acr-admin-user  dc921057-6b28-4fbe-9b83-f7bec05db6
 policy "$platform_rg_id" deny-acr-anonymous   9f2dea28-e834-476c-99c5-3507b4728395 "Container registries: anonymous pull disabled"
 policy "$platform_rg_id" deny-kv-access-pol   12d4fa5e-1f9f-4c21-97a9-b99b3c6611b5 "Key Vault: RBAC permission model only"
 policy "$platform_rg_id" deny-appi-local-auth 199d5677-e4d9-4264-9465-efe1839c06bd "Application Insights: Entra ID ingestion only"
+policy "$platform_rg_id" deny-ai-local-auth   71ef260a-8f18-47b7-abcb-62d0673d94dc "Azure AI services (Azure OpenAI): Entra ID only, no keys"
 # Where the apps live. Kept on the platform group too: no app should appear there without one.
 policy "$apps_rg_id"     deny-ca-no-identity  b874ab2d-72dd-47f1-8cb5-4a306478a4e7 "Container Apps: managed identity required"
 policy "$platform_rg_id" deny-ca-no-identity  b874ab2d-72dd-47f1-8cb5-4a306478a4e7 "Container Apps: managed identity required"
