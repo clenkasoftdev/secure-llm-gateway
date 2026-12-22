@@ -76,10 +76,12 @@ resource "azurerm_cognitive_deployment" "chat" {
 # Only this group: request and trace logs stay off, so nothing about individual requests is kept
 # here beyond what the gateway's own audit trail records (ADR-0004).
 resource "azurerm_monitor_diagnostic_setting" "openai" {
-  name                           = "audit-to-log-analytics"
-  target_resource_id             = azurerm_cognitive_account.openai.id
-  log_analytics_workspace_id     = azurerm_log_analytics_workspace.main.id
-  log_analytics_destination_type = "Dedicated"
+  name                       = "audit-to-log-analytics"
+  target_resource_id         = azurerm_cognitive_account.openai.id
+  log_analytics_workspace_id = azurerm_log_analytics_workspace.main.id
+  # No log_analytics_destination_type: Azure OpenAI has no resource-specific tables, its logs go
+  # to AzureDiagnostics. Azure accepts "Dedicated" here but does not keep it, which would show up
+  # as a change in every plan.
 
   enabled_log {
     category_group = "audit"
