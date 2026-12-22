@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.RegularExpressions;
 using Gateway.Core.Audit;
@@ -13,12 +15,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
 
 namespace Gateway.ApiTests;
 
 /// <summary>
 /// Hosts the real gateway in memory with the real Mock provider. Only the guardrails
-/// service is replaced, by <see cref="FakeGuardrails"/>, and all logs are captured.
+/// service is replaced, by <see cref="FakeGuardrails"/>; all logs, spans and metrics are captured.
 /// </summary>
 public sealed class GatewayApiFactory : WebApplicationFactory<Program>
 {
@@ -35,6 +39,12 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
     internal CapturingLoggerProvider Logs { get; } = new();
 
     internal RecordingAuditSink Audit { get; } = new();
+
+    // Spans and metrics, exported in memory. The listeners behind them are process-wide, so these
+    // also receive telemetry from other test classes running in parallel: filter by trace ID.
+    internal LockedCollection<Activity> Spans { get; } = new();
+
+    internal LockedCollection<MetricSnapshot> Metrics { get; } = new();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -75,6 +85,10 @@ public sealed class GatewayApiFactory : WebApplicationFactory<Program>
             // Record audit events as objects, so tests can assert on each field.
             services.RemoveAll<IAuditSink>();
             services.AddSingleton<IAuditSink>(Audit);
+
+            // In addition to whatever TelemetrySetup configured (in tests: no exporter at all).
+            services.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddInMemoryExporter(Spans));
+            services.ConfigureOpenTelemetryMeterProvider(metrics => metrics.AddInMemoryExporter(Metrics));
 
             // Trust the test signing key instead of downloading the tenant's metadata. With a static
             // Configuration set, the handler makes no network call; all other validation (issuer,
@@ -193,4 +207,80 @@ internal sealed class CapturingLoggerProvider : ILoggerProvider
             entries.Enqueue($"{formatter(state, exception)} {values} {exception}");
         }
     }
+}
+
+/// <summary>
+/// A thread-safe <see cref="ICollection{T}"/> for the in-memory exporters, which add from the threads
+/// that end spans; enumeration works on a snapshot.
+/// </summary>
+internal sealed class LockedCollection<T> : ICollection<T>
+{
+    private readonly List<T> _items = [];
+    private readonly Lock _lock = new();
+
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _items.Count;
+            }
+        }
+    }
+
+    public bool IsReadOnly => false;
+
+    public void Add(T item)
+    {
+        lock (_lock)
+        {
+            _items.Add(item);
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _items.Clear();
+        }
+    }
+
+    public bool Contains(T item)
+    {
+        lock (_lock)
+        {
+            return _items.Contains(item);
+        }
+    }
+
+    public void CopyTo(T[] array, int arrayIndex)
+    {
+        lock (_lock)
+        {
+            _items.CopyTo(array, arrayIndex);
+        }
+    }
+
+    public bool Remove(T item)
+    {
+        lock (_lock)
+        {
+            return _items.Remove(item);
+        }
+    }
+
+    public IEnumerator<T> GetEnumerator()
+    {
+        T[] snapshot;
+        lock (_lock)
+        {
+            snapshot = [.. _items];
+        }
+
+        return ((IEnumerable<T>)snapshot).GetEnumerator();
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }
