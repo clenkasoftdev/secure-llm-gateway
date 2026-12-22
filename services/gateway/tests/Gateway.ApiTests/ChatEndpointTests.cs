@@ -84,6 +84,33 @@ public sealed class ChatEndpointTests(GatewayApiFactory factory) : IClassFixture
     }
 
     [Fact]
+    public async Task Default_model_can_be_named_explicitly()
+    {
+        factory.Guardrails.Mode = GuardrailsMode.RedactEmails;
+
+        var (status, body) = await PostChatAsync("""{"model":"default","messages":[{"role":"user","content":"hi"}]}""");
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal("mock-echo", json.RootElement.GetProperty("model").GetString());
+    }
+
+    [Fact]
+    public async Task Unknown_model_returns_400_with_the_available_models()
+    {
+        factory.Guardrails.Mode = GuardrailsMode.RedactEmails;
+
+        // "mock-echo" is the provider-side name behind "default": not something clients may send.
+        var (status, body) = await PostChatAsync("""{"model":"mock-echo","messages":[{"role":"user","content":"hi"}]}""");
+
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal("urn:secure-llm-gateway:problem:model-not-available", json.RootElement.GetProperty("type").GetString());
+        Assert.Equal(["default"], json.RootElement.GetProperty("available_models").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains(factory.Audit.Events, e => e.Outcome == "model_not_available" && e.Model == "mock-echo");
+    }
+
+    [Fact]
     public async Task Blocked_request_returns_422_with_reasons()
     {
         factory.Guardrails.Mode = GuardrailsMode.BlockInjection;

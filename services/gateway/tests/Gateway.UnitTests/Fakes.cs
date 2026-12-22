@@ -30,10 +30,17 @@ internal sealed class FakeGuardrailsClient : IGuardrailsClient
     }
 }
 
-/// <summary>Records what it received; echoes the last message or throws a configured exception.</summary>
+/// <summary>
+/// Records what it received. By default it completes with a reply to the last message; set
+/// <see cref="Result"/> to return something else (e.g. a refusal), or <see cref="ThrowOnCall"/> to fail.
+/// </summary>
 internal sealed class RecordingProvider : ILlmProvider
 {
+    public static readonly TokenUsage DefaultUsage = new(10, 5);
+
     public Exception? ThrowOnCall { get; init; }
+
+    public ProviderResult? Result { get; init; }
 
     public ProviderRequest? LastRequest { get; private set; }
 
@@ -41,7 +48,7 @@ internal sealed class RecordingProvider : ILlmProvider
 
     public string Name => "recording";
 
-    public Task<ProviderCompletion> CompleteAsync(ProviderRequest request, CancellationToken cancellationToken)
+    public Task<ProviderResult> CompleteAsync(ProviderRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CallCount++;
@@ -52,7 +59,8 @@ internal sealed class RecordingProvider : ILlmProvider
             throw ThrowOnCall;
         }
 
-        return Task.FromResult(new ProviderCompletion("test-model", "reply to: " + request.Messages[^1].Content, new TokenUsage(10, 5)));
+        return Task.FromResult(Result ?? new ProviderResult.Completed(
+            new ProviderCompletion("test-model", "reply to: " + request.Messages[^1].Content, DefaultUsage)));
     }
 }
 

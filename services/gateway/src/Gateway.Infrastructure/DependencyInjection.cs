@@ -2,6 +2,7 @@ using Gateway.Core.Audit;
 using Gateway.Core.Budgets;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
+using Gateway.Core.Routing;
 using Gateway.Infrastructure.Audit;
 using Gateway.Infrastructure.Authentication;
 using Gateway.Infrastructure.Budgets;
@@ -13,18 +14,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace Gateway.Infrastructure;
-
-public enum LlmProviderKind
-{
-    Mock,
-}
-
-public sealed class LlmOptions
-{
-    public const string SectionName = "Llm";
-
-    public LlmProviderKind Provider { get; set; } = LlmProviderKind.Mock;
-}
 
 public static class DependencyInjection
 {
@@ -75,9 +64,11 @@ public static class DependencyInjection
 
         services.AddSingleton<IAuditSink, LoggingAuditSink>();
 
+        // The LLM provider and its model catalog (ADR-0017). Invalid settings stop the app at startup.
         services.AddOptions<LlmOptions>()
             .Bind(configuration.GetSection(LlmOptions.SectionName))
             .ValidateOnStart();
+        services.AddSingleton<IValidateOptions<LlmOptions>, LlmOptionsValidator>();
 
         // The provider is chosen once at startup. An unknown value stops the app rather than
         // silently falling back to some default provider.
@@ -90,6 +81,12 @@ public static class DependencyInjection
             default:
                 throw new InvalidOperationException($"Unsupported LLM provider '{llm.Provider}'.");
         }
+
+        // Every route leads to the provider registered above. Built from the provider's own name, so a
+        // test that swaps the provider gets a catalog that matches it.
+        services.AddSingleton<IModelCatalog>(sp => new ModelCatalog(
+            sp.GetRequiredService<ILlmProvider>().Name,
+            sp.GetRequiredService<IOptions<LlmOptions>>().Value.Models));
 
         return services;
     }

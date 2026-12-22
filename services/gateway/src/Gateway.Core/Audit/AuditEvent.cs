@@ -45,12 +45,21 @@ public sealed record AuditEvent(
             ChatOutcome.Blocked b => empty with
             {
                 Outcome = "blocked",
-                BlockedDirection = b.Direction == InspectionDirection.Input ? "input" : "output",
+                BlockedDirection = ToWire(b.Direction),
                 BlockReasons = b.Reasons,
                 InputFindings = b.Direction == InspectionDirection.Input ? b.Findings : [],
                 OutputFindings = b.Direction == InspectionDirection.Output ? b.Findings : [],
             },
             ChatOutcome.GuardrailsUnavailable => empty with { Outcome = "guardrails_unavailable" },
+            // The requested name is the client's own input (at most 100 characters, validated), kept so
+            // that "who asked for what" stays answerable; it is a model name, not message content.
+            ChatOutcome.ModelNotAvailable m => empty with { Outcome = "model_not_available", Model = m.RequestedModel },
+            ChatOutcome.ProviderRefused r => empty with
+            {
+                Outcome = "provider_refused",
+                BlockedDirection = ToWire(r.Direction),
+                BlockReasons = [r.Reason],
+            },
             ChatOutcome.ProviderFailed => empty with { Outcome = "provider_failed" },
             ChatOutcome.BudgetExceeded => empty with { Outcome = "budget_exceeded" },
             _ => empty with { Outcome = "unknown" },
@@ -60,6 +69,9 @@ public sealed record AuditEvent(
     public static AuditEvent ForInvalidRequest(
         string clientId, DateTimeOffset timestamp, TimeSpan duration, string? traceId) =>
         new(timestamp, clientId, InvalidRequest, null, 0, 0, [], [], null, [], duration.TotalMilliseconds, traceId);
+
+    private static string ToWire(InspectionDirection direction) =>
+        direction == InspectionDirection.Input ? "input" : "output";
 }
 
 /// <summary>Where audit events go. The default writes structured logs; a database or stream could replace it.</summary>

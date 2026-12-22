@@ -30,19 +30,21 @@ Dependencies point inward: `Api → Infrastructure → Core`. `Core` references 
 ## Request pipeline
 
 ```
-request → authenticate → rate limit → validate → reserve budget → guardrails (input) → provider
-        → commit budget → guardrails (output) → audit event → response
+request → authenticate → rate limit → validate → resolve model → reserve budget → guardrails (input)
+        → provider → commit budget → guardrails (output) → audit event → response
 ```
 
 | Status | Meaning | Problem `type` |
 |---|---|---|
 | `200` | Completion; `guardrails` lists finding types and counts per direction | — |
 | `400` | Validation failed, unknown field, or malformed JSON | RFC 9110 / validation |
+| `400` | Requested `model` is not in the catalog; `available_models` in the body | `…:model-not-available` |
 | `401` | Missing or invalid credentials. Identical for every reason | — |
 | `422` | Blocked by guardrails policy; `direction` and `reasons` in the body | `…:blocked` |
+| `422` | Refused by the LLM provider's own content policy; `direction` and `reason` in the body | `…:provider-refused` |
 | `429` | Rate limit hit; retry after `Retry-After` seconds | `…:rate-limited` |
 | `429` | Daily token budget used up; `resets_at` in the body | `…:budget-exceeded` |
-| `502` | LLM provider failed | `…:provider-failed` |
+| `502` | LLM provider failed (timeout, throttled, unavailable, invalid answer) | `…:provider-failed` |
 | `503` | Guardrails unavailable or invalid — **fail closed** | `…:guardrails-unavailable` |
 
 All problem types are prefixed `urn:secure-llm-gateway:problem:`.
@@ -114,5 +116,6 @@ The guardrails service must run on `Guardrails:BaseAddress` (default `http://loc
 | `Budgets:DailyTokenLimit` | `200000` | Per client per UTC day |
 | `Budgets:Clients:<clientId>` | — | Per-client override |
 | `Llm:Provider` | `Mock` | Only `Mock` so far |
+| `Llm:Models:<alias>` | `default` → `mock-echo` | Public model names clients may send, each mapped to a provider-side model or deployment. `default` is required and used when a request names no model (ADR-0017) |
 
 Invalid values stop the app at startup. Environment variables use `__` as separator, e.g. `Budgets__DailyTokenLimit=50000`.

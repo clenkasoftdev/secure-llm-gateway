@@ -1,25 +1,34 @@
 using Gateway.Core.Budgets;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
+using Gateway.Core.Routing;
 using Gateway.Core.Telemetry;
 
 namespace Gateway.Core.Chat;
 
 /// <summary>
-/// Orchestrates one chat request: reserve budget, inspect input, call the provider, inspect output.
-/// Nothing reaches the provider unless input inspection explicitly allowed it, and
+/// Orchestrates one chat request: resolve the model, reserve budget, inspect input, call the provider,
+/// inspect output. Nothing reaches the provider unless input inspection explicitly allowed it, and
 /// nothing reaches the caller unless output inspection allowed it (ADR-0005).
 /// </summary>
-public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provider, ITokenBudget budget)
+public sealed class ChatService(
+    IGuardrailsClient guardrails, ILlmProvider provider, ITokenBudget budget, IModelCatalog models)
 {
     public async Task<ChatOutcome> CompleteAsync(string clientId, ChatRequest request, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentNullException.ThrowIfNull(request);
 
+        // The model first: a name that is not in the catalog costs nothing and reaches nobody
+        // (ADR-0017). Which models exist is a policy decision, not the client's.
+        if (!models.TryResolve(request.Model, out var route))
+        {
+            return new ChatOutcome.ModelNotAvailable(request.Model ?? ModelCatalog.DefaultAlias);
+        }
+
         // Reserve the WORST case: all input tokens plus the full output allowance. Because the
         // reservation counts immediately, parallel requests cannot together exceed the budget.
-        // Checked first, so a client without budget does not consume guardrails capacity either.
+        // Checked before guardrails, so a client without budget does not consume their capacity either.
         var estimate = request.Messages.Sum(m => TokenEstimator.Estimate(m.Content)) + request.MaxOutputTokens;
         using var reservation = budget.TryReserve(clientId, estimate);
         if (reservation is null)
@@ -28,7 +37,7 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
         }
 
         // From here on, every return that does not Commit releases the reservation through "using":
-        // blocked input, guardrails unavailable and provider failures cost the client nothing.
+        // blocked input, guardrails unavailable, a refused prompt and provider failures cost the client nothing.
 
         // All messages go to guardrails in ONE call, so placeholder numbering is consistent
         // across the conversation: the same address is <EMAIL_1> in every message.
@@ -59,34 +68,23 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
             .Select((message, i) => message with { Content = allowedInput.Segments[i] })
             .ToArray();
 
-        var providerRequest = new ProviderRequest(request.Model, redactedMessages, request.MaxOutputTokens);
-        ProviderCompletion completion;
+        var providerRequest = new ProviderRequest(route.Model, redactedMessages, request.MaxOutputTokens);
+        var call = await CallProviderAsync(clientId, providerRequest, cancellationToken).ConfigureAwait(false);
 
-        // One span for the provider call (OpenTelemetry GenAI conventions, no content).
-        using (var activity = GatewayTelemetry.StartProviderCall(provider.Name, providerRequest))
+        // Tokens the provider generated were paid for, whatever happens next: charge its ACTUAL usage
+        // as soon as it is known. A refused prompt reports none and so costs the client nothing.
+        if (call.Usage is { } usage)
         {
-            try
-            {
-                completion = await provider.CompleteAsync(providerRequest, cancellationToken).ConfigureAwait(false);
-            }
-            // Every provider failure becomes one outcome (HTTP 502). Only the exception TYPE is kept:
-            // provider exceptions can contain response bodies that echo the prompt (ADR-0004).
-            // The filter is false when the caller cancelled, so cancellation propagates instead of
-            // being misreported as a provider failure.
-#pragma warning disable CA1031 // Any provider failure maps to one outcome; caller cancellation still propagates.
-            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-#pragma warning restore CA1031
-            {
-                GatewayTelemetry.ProviderFailed(activity, ex);
-                return new ChatOutcome.ProviderFailed(provider.Name, ex.GetType().Name);
-            }
-
-            GatewayTelemetry.ProviderSucceeded(activity, provider.Name, providerRequest.Model, completion, clientId);
+            reservation.Commit(usage.InputTokens + usage.OutputTokens);
         }
 
-        // The provider has done the work: charge its ACTUAL usage now, before output inspection. If the
-        // output is then blocked, those tokens were still generated and paid for.
-        reservation.Commit(completion.Usage.InputTokens + completion.Usage.OutputTokens);
+        if (call.Outcome is { } ended)
+        {
+            return ended;
+        }
+
+        var completion = call.Completion
+            ?? throw new InvalidOperationException("A provider call ended with neither a completion nor an outcome.");
 
         // Output is inspected too: a model can echo or invent sensitive data, and the caller must
         // get guardrails' version of the output, never the provider's raw output.
@@ -112,6 +110,54 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
             allowedOutput.Findings));
     }
 
+    /// <summary>
+    /// Calls the provider inside one span (OpenTelemetry GenAI conventions, no content) and reduces
+    /// whatever happens to a <see cref="ProviderCall"/>: either a completion to inspect, or the outcome
+    /// that ends the request. Usage is reported in both cases where the provider billed tokens.
+    /// </summary>
+    private async Task<ProviderCall> CallProviderAsync(
+        string clientId, ProviderRequest request, CancellationToken cancellationToken)
+    {
+        using var activity = GatewayTelemetry.StartProviderCall(provider.Name, request);
+        ProviderResult result;
+        try
+        {
+            result = await provider.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        // Every provider failure becomes one outcome (HTTP 502). Only the KIND of failure is kept:
+        // provider exceptions can contain response bodies that echo the prompt (ADR-0004). Adapters
+        // throw ProviderFailureException with a kind; any other exception is recorded by its type.
+        // The filter is false when the caller cancelled, so cancellation propagates instead of
+        // being misreported as a provider failure.
+#pragma warning disable CA1031 // Any provider failure maps to one outcome; caller cancellation still propagates.
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            GatewayTelemetry.ProviderFailed(activity, ex);
+            var errorType = ex is ProviderFailureException failure ? failure.Kind.ToString() : ex.GetType().Name;
+            return ProviderCall.Ended(new ChatOutcome.ProviderFailed(provider.Name, errorType), usage: null);
+        }
+
+        switch (result)
+        {
+            case ProviderResult.Completed completed:
+                GatewayTelemetry.ProviderSucceeded(activity, provider.Name, request.Model, completed.Completion, clientId);
+                return ProviderCall.Succeeded(completed.Completion);
+
+            case ProviderResult.Refused refused:
+                GatewayTelemetry.ProviderRefused(activity, provider.Name, request.Model, refused, clientId);
+                return ProviderCall.Ended(
+                    new ChatOutcome.ProviderRefused(provider.Name, refused.Direction, refused.Reason), refused.Usage);
+
+            // Unreachable while ProviderResult stays a closed set. If a case is ever added without
+            // being handled here, the request fails as a provider failure: never as a success.
+            default:
+                GatewayTelemetry.ProviderFailed(activity, new InvalidOperationException(result.GetType().Name));
+                return ProviderCall.Ended(
+                    new ChatOutcome.ProviderFailed(provider.Name, nameof(ProviderFailureKind.InvalidResponse)), usage: null);
+        }
+    }
+
     // One span per inspection; the HTTP call to guardrails becomes its child, and guardrails
     // continues the same trace (W3C traceparent).
     private async Task<InspectionResult> InspectAsync(
@@ -130,4 +176,15 @@ public sealed class ChatService(IGuardrailsClient guardrails, ILlmProvider provi
         InspectionResult.Unavailable unavailable => new ChatOutcome.GuardrailsUnavailable(direction, unavailable.Reason),
         _ => new ChatOutcome.GuardrailsUnavailable(direction, "unexpected inspection result"),
     };
+
+    /// <summary>
+    /// What the provider step hands back to the orchestration: exactly one of a completion to inspect
+    /// or an outcome that ends the request, plus the tokens billed, if any.
+    /// </summary>
+    private readonly record struct ProviderCall(ProviderCompletion? Completion, ChatOutcome? Outcome, TokenUsage? Usage)
+    {
+        public static ProviderCall Succeeded(ProviderCompletion completion) => new(completion, null, completion.Usage);
+
+        public static ProviderCall Ended(ChatOutcome outcome, TokenUsage? usage) => new(null, outcome, usage);
+    }
 }
