@@ -1,4 +1,5 @@
 using Gateway.Core.Chat;
+using Gateway.Infrastructure.Providers;
 
 namespace Gateway.Api.Chat;
 
@@ -14,7 +15,8 @@ internal static class ChatRequestValidator
     // guardrails CPU time, provider tokens, memory. They are an abuse control as much as validation.
     public const int MaxMessages = 50;
     public const int MaxContentChars = 200_000;
-    public const int MaxModelNameLength = 100;
+    // The same limit as for the configured aliases: a longer name can never be in the catalog.
+    public const int MaxModelNameLength = LlmOptions.MaxAliasLength;
     public const int DefaultMaxTokens = 1024;
     public const int MaxTokensLimit = 4096;
 

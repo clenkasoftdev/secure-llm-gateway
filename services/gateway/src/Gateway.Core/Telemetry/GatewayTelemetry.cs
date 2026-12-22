@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
 
@@ -37,7 +38,7 @@ public static class GatewayTelemetry
     // "development": names can change with a later version (ADR-0016).
     // Bucket boundaries as the conventions recommend for this metric (powers of 4); .NET's defaults
     // end at 10,000, below what one long prompt can use.
-    private static readonly Histogram<long> TokenUsage = Meter.CreateHistogram<long>(
+    private static readonly Histogram<long> TokenUsageMetric = Meter.CreateHistogram<long>(
         "gen_ai.client.token.usage",
         "{token}",
         "Tokens per provider call, by token type (input, output).",
@@ -119,8 +120,7 @@ public static class GatewayTelemetry
     /// <summary>Starts the provider call span, named and tagged after the GenAI conventions.</summary>
     internal static Activity? StartProviderCall(string provider, ProviderRequest request)
     {
-        var activity = Source.StartActivity(
-            request.Model is null ? "chat" : $"chat {request.Model}", ActivityKind.Client);
+        var activity = Source.StartActivity($"chat {request.Model}", ActivityKind.Client);
         if (activity is null)
         {
             return null;
@@ -137,27 +137,9 @@ public static class GatewayTelemetry
     }
 
     internal static void ProviderSucceeded(
-        Activity? activity, string provider, string? requestedModel, ProviderCompletion completion, string clientId)
+        Activity? activity, string provider, string requestedModel, ProviderCompletion completion, string clientId)
     {
-        var tags = new TagList
-        {
-            { "gen_ai.operation.name", "chat" },
-            { "gen_ai.provider.name", provider },
-            { "gen_ai.response.model", completion.Model },
-            { "slg.client.id", clientId },
-        };
-        if (requestedModel is not null)
-        {
-            tags.Add("gen_ai.request.model", requestedModel);
-        }
-
-        var inputTags = tags;
-        inputTags.Add("gen_ai.token.type", "input");
-        TokenUsage.Record(completion.Usage.InputTokens, inputTags);
-
-        var outputTags = tags;
-        outputTags.Add("gen_ai.token.type", "output");
-        TokenUsage.Record(completion.Usage.OutputTokens, outputTags);
+        RecordTokenUsage(provider, requestedModel, completion.Model, completion.Usage, clientId);
 
         if (activity is null)
         {
@@ -167,6 +149,32 @@ public static class GatewayTelemetry
         activity.SetTag("gen_ai.response.model", completion.Model);
         activity.SetTag("gen_ai.usage.input_tokens", completion.Usage.InputTokens);
         activity.SetTag("gen_ai.usage.output_tokens", completion.Usage.OutputTokens);
+    }
+
+    /// <summary>
+    /// Records a refusal by the provider's own policy. Not an error of the call: the provider answered.
+    /// Billed tokens, if any, still count in the usage metric, because they were paid for.
+    /// </summary>
+    internal static void ProviderRefused(
+        Activity? activity, string provider, string requestedModel, ProviderResult.Refused refused, string clientId)
+    {
+        if (refused.Usage is { } usage)
+        {
+            RecordTokenUsage(provider, requestedModel, responseModel: null, usage, clientId);
+        }
+
+        if (activity is null)
+        {
+            return;
+        }
+
+        activity.SetTag("slg.provider.refusal.direction", ToWire(refused.Direction));
+        activity.SetTag("slg.provider.refusal.reason", refused.Reason);
+        if (refused.Usage is { } billed)
+        {
+            activity.SetTag("gen_ai.usage.input_tokens", billed.InputTokens);
+            activity.SetTag("gen_ai.usage.output_tokens", billed.OutputTokens);
+        }
     }
 
     /// <summary>Marks the provider call as failed, by exception TYPE only (ADR-0004).</summary>
@@ -180,6 +188,31 @@ public static class GatewayTelemetry
         var type = exception.GetType();
         activity.SetTag("error.type", type.FullName);
         activity.SetStatus(ActivityStatusCode.Error, type.Name);
+    }
+
+    // One histogram point per token type, tagged after the GenAI conventions.
+    private static void RecordTokenUsage(
+        string provider, string requestedModel, string? responseModel, TokenUsage usage, string clientId)
+    {
+        var tags = new TagList
+        {
+            { "gen_ai.operation.name", "chat" },
+            { "gen_ai.provider.name", provider },
+            { "gen_ai.request.model", requestedModel },
+            { "slg.client.id", clientId },
+        };
+        if (responseModel is not null)
+        {
+            tags.Add("gen_ai.response.model", responseModel);
+        }
+
+        var inputTags = tags;
+        inputTags.Add("gen_ai.token.type", "input");
+        TokenUsageMetric.Record(usage.InputTokens, inputTags);
+
+        var outputTags = tags;
+        outputTags.Add("gen_ai.token.type", "output");
+        TokenUsageMetric.Record(usage.OutputTokens, outputTags);
     }
 
     private static string ToWire(InspectionDirection direction) =>

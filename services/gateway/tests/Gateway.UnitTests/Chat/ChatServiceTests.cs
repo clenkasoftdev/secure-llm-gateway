@@ -1,5 +1,7 @@
 using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
+using Gateway.Core.Providers;
+using Gateway.Core.Routing;
 
 namespace Gateway.UnitTests.Chat;
 
@@ -7,6 +9,13 @@ public sealed class ChatServiceTests
 {
     private const string Email = "jane@example.com";
     private const string ClientId = "team-a";
+
+    // "default" and one further alias, each mapped to a provider-side deployment name.
+    private static readonly ModelCatalog Catalog = new("recording", new Dictionary<string, string>
+    {
+        [ModelCatalog.DefaultAlias] = "default-deployment",
+        ["large"] = "large-deployment",
+    });
 
     private static ChatRequest Request(params ChatMessage[] messages) => new(Model: null, messages, MaxOutputTokens: 100);
 
@@ -23,7 +32,7 @@ public sealed class ChatServiceTests
     {
         var guardrails = new FakeGuardrailsClient().Then(RedactEmail).ThenAllowUnchanged();
         var provider = new RecordingProvider();
-        var sut = new ChatService(guardrails, provider, new FakeTokenBudget());
+        var sut = new ChatService(guardrails, provider, new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -39,7 +48,7 @@ public sealed class ChatServiceTests
     public async Task All_messages_are_inspected_in_one_call_then_output_once()
     {
         var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged();
-        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget());
+        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget(), Catalog);
 
         await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -56,7 +65,7 @@ public sealed class ChatServiceTests
         var guardrails = new FakeGuardrailsClient()
             .ThenAllowUnchanged()
             .Then(_ => new InspectionResult.Allowed(["clean output"], [new Finding("PHONE", 2)]));
-        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget());
+        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -73,7 +82,7 @@ public sealed class ChatServiceTests
         var guardrails = new FakeGuardrailsClient()
             .Then(_ => new InspectionResult.Blocked(["PROMPT_INJECTION_SUSPECTED"], [new Finding("PROMPT_INJECTION", 1)]));
         var provider = new RecordingProvider();
-        var sut = new ChatService(guardrails, provider, new FakeTokenBudget());
+        var sut = new ChatService(guardrails, provider, new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -88,7 +97,7 @@ public sealed class ChatServiceTests
     {
         var guardrails = new FakeGuardrailsClient().Then(_ => new InspectionResult.Unavailable("timeout"));
         var provider = new RecordingProvider();
-        var sut = new ChatService(guardrails, provider, new FakeTokenBudget());
+        var sut = new ChatService(guardrails, provider, new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -101,7 +110,7 @@ public sealed class ChatServiceTests
     {
         var guardrails = new FakeGuardrailsClient().Then(_ => new InspectionResult.Allowed(["only one"], []));
         var provider = new RecordingProvider();
-        var sut = new ChatService(guardrails, provider, new FakeTokenBudget());
+        var sut = new ChatService(guardrails, provider, new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -115,7 +124,7 @@ public sealed class ChatServiceTests
         var guardrails = new FakeGuardrailsClient()
             .ThenAllowUnchanged()
             .Then(_ => new InspectionResult.Blocked(["MAX_CHARS_EXCEEDED"], []));
-        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget());
+        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -129,7 +138,7 @@ public sealed class ChatServiceTests
         var guardrails = new FakeGuardrailsClient()
             .ThenAllowUnchanged()
             .Then(_ => new InspectionResult.Unavailable("status 503"));
-        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget());
+        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -141,7 +150,7 @@ public sealed class ChatServiceTests
     {
         var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged();
         var provider = new RecordingProvider { ThrowOnCall = new HttpRequestException("boom") };
-        var sut = new ChatService(guardrails, provider, new FakeTokenBudget());
+        var sut = new ChatService(guardrails, provider, new FakeTokenBudget(), Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -155,7 +164,7 @@ public sealed class ChatServiceTests
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
         var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged();
-        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget());
+        var sut = new ChatService(guardrails, new RecordingProvider(), new FakeTokenBudget(), Catalog);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sut.CompleteAsync(ClientId, TwoMessageRequest(), cts.Token));
     }
@@ -168,7 +177,7 @@ public sealed class ChatServiceTests
         var guardrails = new FakeGuardrailsClient();
         var provider = new RecordingProvider();
         var budget = new FakeTokenBudget { Allow = false };
-        var sut = new ChatService(guardrails, provider, budget);
+        var sut = new ChatService(guardrails, provider, budget, Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -181,7 +190,7 @@ public sealed class ChatServiceTests
     public async Task Reserves_the_worst_case_for_the_client()
     {
         var budget = new FakeTokenBudget();
-        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged(), new RecordingProvider(), budget);
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged(), new RecordingProvider(), budget, Catalog);
 
         await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -195,7 +204,7 @@ public sealed class ChatServiceTests
     public async Task Commits_actual_usage_after_a_successful_call()
     {
         var budget = new FakeTokenBudget();
-        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged(), new RecordingProvider(), budget);
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged(), new RecordingProvider(), budget, Catalog);
 
         await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -208,7 +217,7 @@ public sealed class ChatServiceTests
     {
         var budget = new FakeTokenBudget();
         var guardrails = new FakeGuardrailsClient().Then(_ => new InspectionResult.Blocked(["PROMPT_INJECTION_SUSPECTED"], []));
-        var sut = new ChatService(guardrails, new RecordingProvider(), budget);
+        var sut = new ChatService(guardrails, new RecordingProvider(), budget, Catalog);
 
         await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -221,7 +230,7 @@ public sealed class ChatServiceTests
     {
         var budget = new FakeTokenBudget();
         var provider = new RecordingProvider { ThrowOnCall = new HttpRequestException("boom") };
-        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged(), provider, budget);
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged(), provider, budget, Catalog);
 
         await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
@@ -237,12 +246,99 @@ public sealed class ChatServiceTests
         var guardrails = new FakeGuardrailsClient()
             .ThenAllowUnchanged()
             .Then(_ => new InspectionResult.Blocked(["MAX_CHARS_EXCEEDED"], []));
-        var sut = new ChatService(guardrails, new RecordingProvider(), budget);
+        var sut = new ChatService(guardrails, new RecordingProvider(), budget, Catalog);
 
         var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
 
         Assert.IsType<ChatOutcome.Blocked>(outcome);
         Assert.Equal(15, budget.Reservations[0].Committed);
         Assert.False(budget.Reservations[0].Released);
+    }
+
+    // --- Models ----------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Request_without_a_model_goes_to_the_default_deployment()
+    {
+        var provider = new RecordingProvider();
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged(), provider, new FakeTokenBudget(), Catalog);
+
+        await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal("default-deployment", provider.LastRequest?.Model);
+    }
+
+    [Fact]
+    public async Task Named_model_goes_to_its_deployment()
+    {
+        var provider = new RecordingProvider();
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged().ThenAllowUnchanged(), provider, new FakeTokenBudget(), Catalog);
+
+        await sut.CompleteAsync(ClientId, TwoMessageRequest() with { Model = "large" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal("large-deployment", provider.LastRequest?.Model);
+    }
+
+    [Fact]
+    public async Task Unknown_model_stops_before_budget_guardrails_and_provider()
+    {
+        var guardrails = new FakeGuardrailsClient();
+        var provider = new RecordingProvider();
+        var budget = new FakeTokenBudget();
+        var sut = new ChatService(guardrails, provider, budget, Catalog);
+
+        // A provider-side deployment name is not a public alias either: clients cannot bypass the catalog.
+        var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest() with { Model = "large-deployment" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.ModelNotAvailable("large-deployment"), outcome);
+        Assert.Empty(budget.Reservations);
+        Assert.Empty(guardrails.Calls);
+        Assert.Equal(0, provider.CallCount);
+    }
+
+    // --- Provider results ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Refused_prompt_ends_the_request_and_costs_nothing()
+    {
+        var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged();
+        var provider = new RecordingProvider { Result = new ProviderResult.Refused(InspectionDirection.Input, "content_filter", Usage: null) };
+        var budget = new FakeTokenBudget();
+        var sut = new ChatService(guardrails, provider, budget, Catalog);
+
+        var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.ProviderRefused("recording", InspectionDirection.Input, "content_filter"), outcome);
+        Assert.Single(guardrails.Calls); // no output inspection: there is no output
+        Assert.True(budget.Reservations[0].Released);
+        Assert.Null(budget.Reservations[0].Committed);
+    }
+
+    [Fact]
+    public async Task Refused_completion_is_charged_with_the_billed_usage()
+    {
+        // The provider generated tokens and then withheld them: they were billed, so they count.
+        var provider = new RecordingProvider
+        {
+            Result = new ProviderResult.Refused(InspectionDirection.Output, "content_filter", new TokenUsage(40, 7)),
+        };
+        var budget = new FakeTokenBudget();
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged(), provider, budget, Catalog);
+
+        var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.ProviderRefused("recording", InspectionDirection.Output, "content_filter"), outcome);
+        Assert.Equal(47, budget.Reservations[0].Committed);
+    }
+
+    [Fact]
+    public async Task Provider_failure_reports_the_failure_kind_not_the_message()
+    {
+        var provider = new RecordingProvider { ThrowOnCall = new ProviderFailureException(ProviderFailureKind.RateLimited, 429) };
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged(), provider, new FakeTokenBudget(), Catalog);
+
+        var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.ProviderFailed("recording", nameof(ProviderFailureKind.RateLimited)), outcome);
     }
 }

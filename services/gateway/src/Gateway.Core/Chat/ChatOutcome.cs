@@ -23,7 +23,19 @@ public abstract record ChatOutcome
     /// <summary>Guardrails could not give a valid decision. The request failed closed.</summary>
     public sealed record GuardrailsUnavailable(InspectionDirection Direction, string Reason) : ChatOutcome;
 
-    /// <summary>The LLM provider call failed. Only the error type is kept, never content.</summary>
+    /// <summary>
+    /// The client asked for a model that is not in the catalog. Nothing was reserved, inspected or sent.
+    /// <see cref="RequestedModel"/> is the client's own input, kept for the audit trail.
+    /// </summary>
+    public sealed record ModelNotAvailable(string RequestedModel) : ChatOutcome;
+
+    /// <summary>
+    /// The provider's own policy (e.g. Azure's content filter) refused the prompt or the completion.
+    /// <see cref="Reason"/> is a stable code, never text from the provider.
+    /// </summary>
+    public sealed record ProviderRefused(string Provider, InspectionDirection Direction, string Reason) : ChatOutcome;
+
+    /// <summary>The LLM provider call failed. Only the kind of failure is kept, never content.</summary>
     public sealed record ProviderFailed(string Provider, string ErrorType) : ChatOutcome;
 
     /// <summary>The client's token budget for the current period is used up. Nothing was inspected or sent.</summary>

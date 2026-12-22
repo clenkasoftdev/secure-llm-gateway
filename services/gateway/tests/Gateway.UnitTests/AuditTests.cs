@@ -66,7 +66,50 @@ public sealed class AuditTests
         Assert.Equal("guardrails_unavailable", From(new ChatOutcome.GuardrailsUnavailable(InspectionDirection.Input, "timeout")).Outcome);
         Assert.Equal("provider_failed", From(new ChatOutcome.ProviderFailed("mock", "HttpRequestException")).Outcome);
         Assert.Equal("budget_exceeded", From(new ChatOutcome.BudgetExceeded(At)).Outcome);
+        Assert.Equal("model_not_available", From(new ChatOutcome.ModelNotAvailable("gpt-x")).Outcome);
+        Assert.Equal("provider_refused", From(new ChatOutcome.ProviderRefused("azure.ai.openai", InspectionDirection.Input, "content_filter")).Outcome);
         Assert.Equal("invalid_request", AuditEvent.ForInvalidRequest("team-a", At, Duration, null).Outcome);
+    }
+
+    [Fact]
+    public void No_outcome_type_falls_through_to_unknown()
+    {
+        // One instance of every outcome type. A new ChatOutcome case without an entry here fails the
+        // first assertion; one without its own audit name fails the second.
+        ChatOutcome[] outcomes =
+        [
+            new ChatOutcome.Succeeded(new ChatCompletion("m", "c", new TokenUsage(1, 1), [], [])),
+            new ChatOutcome.Blocked(InspectionDirection.Input, ["r"], []),
+            new ChatOutcome.GuardrailsUnavailable(InspectionDirection.Input, "timeout"),
+            new ChatOutcome.BudgetExceeded(At),
+            new ChatOutcome.ModelNotAvailable("gpt-x"),
+            new ChatOutcome.ProviderRefused("p", InspectionDirection.Output, "content_filter"),
+            new ChatOutcome.ProviderFailed("p", "Timeout"),
+        ];
+        var outcomeTypes = typeof(ChatOutcome).GetNestedTypes().Where(t => t.IsSubclassOf(typeof(ChatOutcome)));
+
+        Assert.Equal(outcomeTypes.Select(t => t.Name).Order(), outcomes.Select(o => o.GetType().Name).Order());
+        Assert.DoesNotContain(outcomes, o => From(o).Outcome == "unknown");
+    }
+
+    [Fact]
+    public void Model_not_available_records_the_requested_name()
+    {
+        var audit = From(new ChatOutcome.ModelNotAvailable("gpt-x"));
+
+        Assert.Equal("gpt-x", audit.Model);
+        Assert.Equal(0, audit.InputTokens);
+    }
+
+    [Theory]
+    [InlineData(InspectionDirection.Input, "input")]
+    [InlineData(InspectionDirection.Output, "output")]
+    public void Provider_refusal_records_direction_and_reason(InspectionDirection direction, string expected)
+    {
+        var audit = From(new ChatOutcome.ProviderRefused("azure.ai.openai", direction, "content_filter"));
+
+        Assert.Equal(expected, audit.BlockedDirection);
+        Assert.Equal(new[] { "content_filter" }, audit.BlockReasons);
     }
 
     [Fact]

@@ -6,6 +6,7 @@ using Gateway.Api.RateLimiting;
 using Gateway.Core.Audit;
 using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
+using Gateway.Core.Routing;
 using Gateway.Core.Telemetry;
 using Microsoft.AspNetCore.Http.HttpResults;
 
@@ -19,6 +20,8 @@ internal static partial class ChatEndpoints
     public const string GuardrailsUnavailableProblemType = "urn:secure-llm-gateway:problem:guardrails-unavailable";
     public const string ProviderFailedProblemType = "urn:secure-llm-gateway:problem:provider-failed";
     public const string BudgetExceededProblemType = "urn:secure-llm-gateway:problem:budget-exceeded";
+    public const string ModelNotAvailableProblemType = "urn:secure-llm-gateway:problem:model-not-available";
+    public const string ProviderRefusedProblemType = "urn:secure-llm-gateway:problem:provider-refused";
 
     public static IEndpointRouteBuilder MapChatEndpoints(this IEndpointRouteBuilder app)
     {
@@ -37,6 +40,7 @@ internal static partial class ChatEndpoints
         ClaimsPrincipal user,
         HttpContext httpContext,
         ChatService chat,
+        IModelCatalog models,
         IAuditSink audit,
         TimeProvider time,
         ILoggerFactory loggerFactory,
@@ -70,7 +74,9 @@ internal static partial class ChatEndpoints
         var logger = loggerFactory.CreateLogger(typeof(ChatEndpoints));
 
         // Each outcome maps to exactly one status code, chosen so a client can tell what to do:
-        //   422 – the content itself was refused: retrying the same request will fail again.
+        //   400 – the requested model does not exist here: choose one of the listed models.
+        //   422 – the content itself was refused, by guardrails or by the provider's own policy:
+        //         retrying the same request will fail again.
         //   503 – our safety dependency is down: retry later (fail closed, ADR-0005).
         //   502 – the upstream provider failed: retry later, or try another model.
         //   429 – the client's token budget is used up: retry after the period resets (Retry-After).
@@ -115,6 +121,30 @@ internal static partial class ChatEndpoints
                     title: "Token budget used up for the current period",
                     extensions: new Dictionary<string, object?> { ["resets_at"] = exceeded.ResetsAt });
 
+            case ChatOutcome.ModelNotAvailable notAvailable:
+                // The available names are public by design (they are what clients are meant to send);
+                // the provider-side models behind them are not returned.
+                LogModelNotAvailable(logger, clientId, notAvailable.RequestedModel);
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    type: ModelNotAvailableProblemType,
+                    title: "The requested model is not available",
+                    extensions: new Dictionary<string, object?> { ["available_models"] = models.Aliases.Order(StringComparer.Ordinal).ToArray() });
+
+            case ChatOutcome.ProviderRefused refused:
+                // A different problem type from a guardrails block: the decision was the provider's, so
+                // the client cannot expect our policy settings to explain it.
+                LogProviderRefused(logger, refused.Provider, refused.Direction, refused.Reason);
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status422UnprocessableEntity,
+                    type: ProviderRefusedProblemType,
+                    title: "Request refused by the LLM provider's content policy",
+                    extensions: new Dictionary<string, object?>
+                    {
+                        ["direction"] = ToWire(refused.Direction),
+                        ["reason"] = refused.Reason,
+                    });
+
             case ChatOutcome.ProviderFailed failed:
                 LogProviderFailed(logger, failed.Provider, failed.ErrorType);
                 return TypedResults.Problem(
@@ -155,6 +185,14 @@ internal static partial class ChatEndpoints
     [LoggerMessage(EventId = 1004, Level = LogLevel.Warning,
         Message = "Token budget used up for {ClientId}")]
     private static partial void LogBudgetExceeded(ILogger logger, string clientId);
+
+    [LoggerMessage(EventId = 1005, Level = LogLevel.Information,
+        Message = "Model {RequestedModel} requested by {ClientId} is not in the catalog")]
+    private static partial void LogModelNotAvailable(ILogger logger, string clientId, string requestedModel);
+
+    [LoggerMessage(EventId = 1006, Level = LogLevel.Information,
+        Message = "LLM provider {Provider} refused the {Direction}: {Reason}")]
+    private static partial void LogProviderRefused(ILogger logger, string provider, InspectionDirection direction, string reason);
 
     [LoggerMessage(EventId = 1003, Level = LogLevel.Error,
         Message = "LLM provider {Provider} failed with {ErrorType}")]
