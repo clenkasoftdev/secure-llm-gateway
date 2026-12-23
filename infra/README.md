@@ -21,7 +21,7 @@ infra/
 └── apps/                        # disposable: the two container apps (state apps.tfstate)
     ├── versions.tf, providers.tf, variables.tf, outputs.tf
     ├── main.tf                  # finds the platform by name, never reads its state
-    ├── apps.tf                  # gateway (public) and guardrails (internal)
+    ├── apps.tf                  # gateway (public, calls Azure OpenAI) and guardrails (internal)
     └── .terraform.lock.hcl
 ```
 
@@ -35,7 +35,7 @@ Step-by-step instructions for building everything from zero, tearing it down and
 | `rg-slg-prod-platform` | Platform: network, registry, Key Vault, logs, Container Apps environment, Azure OpenAI with its model deployment; identity `id-slg-runtime` | resources: Terraform (pipeline); group, identity, roles: `bootstrap.sh` |
 | `rg-slg-prod-apps` | The two container apps | resources: Terraform (pipeline); group and roles: `bootstrap.sh` |
 
-Platform resources carry `prevent_destroy`: registry, Key Vault, workspace, environment and the Azure OpenAI account. A change that would delete or replace one of them stops the plan instead. The apps find the platform by its resource names (environment, subnet, the one registry and the one vault in the platform group), not by reading its Terraform state.
+Platform resources carry `prevent_destroy`: registry, Key Vault, workspace, environment and the Azure OpenAI account. A change that would delete or replace one of them stops the plan instead. The apps find the platform by its resource names (environment, subnet, and the one registry, vault and Azure OpenAI account in the platform group), not by reading its Terraform state.
 
 | Identity | Used by | Roles |
 |---|---|---|

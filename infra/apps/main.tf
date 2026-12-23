@@ -53,6 +53,36 @@ data "azurerm_resources" "key_vault" {
   }
 }
 
+# Azure OpenAI (platform/openai.tf, ADR-0017), found the same way: the one Azure AI services
+# account in the platform group.
+data "azurerm_resources" "openai" {
+  type                = "Microsoft.CognitiveServices/accounts"
+  resource_group_name = data.azurerm_resource_group.platform.name
+
+  lifecycle {
+    postcondition {
+      condition     = length(self.resources) == 1
+      error_message = "Expected exactly one Azure OpenAI account in the platform resource group; apply infra/platform first."
+    }
+  }
+}
+
+# Management plane only (endpoint): not affected by the account's firewall. The data source reads
+# the account's access keys only if local auth is enabled (azurerm 5.16.0, cognitive_account
+# data_source.go); the postcondition makes sure it never is, so no key can reach this layer's
+# state, and the gateway is never deployed against an account that would also accept keys.
+data "azurerm_cognitive_account" "openai" {
+  name                = data.azurerm_resources.openai.resources[0].name
+  resource_group_name = data.azurerm_resource_group.platform.name
+
+  lifecycle {
+    postcondition {
+      condition     = !self.local_auth_enabled
+      error_message = "The Azure OpenAI account accepts API keys (local auth enabled); ADR-0017 requires Entra ID only."
+    }
+  }
+}
+
 data "azurerm_container_registry" "main" {
   name                = data.azurerm_resources.registry.resources[0].name
   resource_group_name = data.azurerm_resource_group.platform.name

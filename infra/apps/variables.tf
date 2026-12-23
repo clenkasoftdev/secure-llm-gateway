@@ -41,6 +41,17 @@ variable "application_insights_name" {
   default     = "appi-slg-prod"
 }
 
+variable "openai_deployment_name" {
+  description = "Model deployment the gateway's \"default\" alias maps to. Must match the deployment in infra/platform/openai.tf (its output openai_deployment_name)."
+  type        = string
+  default     = "chat"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._-]{1,64}$", var.openai_deployment_name))
+    error_message = "openai_deployment_name must be 1 to 64 letters, digits, dots, hyphens or underscores."
+  }
+}
+
 variable "gateway_image" {
   description = "Gateway image in ACR, by digest. Set by the pipeline (TF_VAR_gateway_image from publish-gateway-image)."
   type        = string
