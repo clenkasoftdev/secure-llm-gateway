@@ -47,19 +47,27 @@ resource "azurerm_subnet" "apps" {
 }
 
 # Outbound allow list: exactly what Microsoft documents as required for a workload profile
-# environment, plus Key Vault for secret references. Everything else to the internet is denied.
+# environment, plus Key Vault for secret references and Azure OpenAI for the gateway's model calls
+# (ADR-0017). Everything else to the internet is denied.
 #
 # Honest limit: these are service tags, i.e. all addresses of a service in Azure, not just our
 # instances. "Storage.WestEurope" includes every storage account in the region, so a compromised
 # container could still reach a storage account an attacker owns. Closing that needs private
 # endpoints (registry Premium tier) and a firewall; see ADR-0014. What the NSG does guarantee: no
-# connection to the open internet, and with the Mock provider no app needs one.
+# connection to the open internet. The one external service an app calls, Azure OpenAI, is itself
+# an Azure service with a tag.
 locals {
   # Rule name => priority and destination service tag.
   #   microsoft-container-registry, front-door-first-party: platform images (and their dependency)
   #   entra-id: tokens for the managed identity; azure-monitor: logs and metrics
   #   container-registry, registry-storage: our images in ACR and their layers
   #   key-vault: secret references
+  #   azure-openai: the gateway's model calls (ADR-0017). Which tag covers the account was checked,
+  #     not assumed: the account's FQDN resolved to an address that lies in AzureCloud,
+  #     AzureCloud.westeurope and CognitiveServicesManagement of Microsoft's published service tag
+  #     list (checked 22 Dec 2026). CognitiveServicesManagement is the narrowest of the three; it has
+  #     no regional variant, so it covers Azure AI services accounts in every region. The account's
+  #     own firewall (openai.tf: deny, except this subnet) is what admits only ours.
   outbound_allow = {
     "microsoft-container-registry" = { priority = 100, tag = "MicrosoftContainerRegistry" }
     "front-door-first-party"       = { priority = 110, tag = "AzureFrontDoor.FirstParty" }
@@ -68,6 +76,7 @@ locals {
     "container-registry"           = { priority = 140, tag = "AzureContainerRegistry" }
     "registry-storage"             = { priority = 150, tag = "Storage.WestEurope" }
     "key-vault"                    = { priority = 160, tag = "AzureKeyVault" }
+    "azure-openai"                 = { priority = 170, tag = "CognitiveServicesManagement" }
   }
 }
 

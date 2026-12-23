@@ -3,6 +3,7 @@
 #   gateway     external HTTPS ingress, secrets from Key Vault as files in /run/secrets
 #   guardrails  internal ingress only: reachable from apps in this environment, not from outside
 # Both: images by digest from ACR, pulled with id-slg-runtime; scale to zero; single revision.
+# The gateway calls Azure OpenAI (ADR-0017) with the same identity.
 #
 # Not available in Container Apps: a security context (read-only root file system, enforced
 # non-root user, dropped capabilities) as under docker compose. Both images already run as numeric
@@ -203,6 +204,24 @@ resource "azurerm_container_app" "gateway" {
       env {
         name  = "Guardrails__TotalTimeout"
         value = "00:00:20"
+      }
+
+      # The model behind the API (ADR-0017): Azure OpenAI with the runtime identity. No key exists;
+      # the gateway asks Entra ID for a token as AZURE_CLIENT_ID above. Clients send the alias
+      # "default" (or no model) and get the deployment; the deployment name is not part of the API.
+      env {
+        name  = "Llm__Provider"
+        value = "AzureOpenAI"
+      }
+
+      env {
+        name  = "Llm__AzureOpenAI__Endpoint"
+        value = data.azurerm_cognitive_account.openai.endpoint
+      }
+
+      env {
+        name  = "Llm__Models__default"
+        value = var.openai_deployment_name
       }
 
       # The environment's proxy runs in the apps subnet: trust X-Forwarded-For from there only.
