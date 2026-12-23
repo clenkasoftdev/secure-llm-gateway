@@ -78,14 +78,21 @@ public enum ProviderFailureKind
 /// </summary>
 public sealed class ProviderFailureException : Exception
 {
-    public ProviderFailureException(ProviderFailureKind kind, int? statusCode = null)
+    public ProviderFailureException(ProviderFailureKind kind, int? statusCode = null, TokenUsage? billedUsage = null)
         : base(statusCode is null ? $"Provider call failed: {kind}." : $"Provider call failed: {kind} (HTTP {statusCode}).")
     {
         Kind = kind;
         StatusCode = statusCode;
+        BilledUsage = billedUsage;
     }
 
     public ProviderFailureKind Kind { get; }
 
     public int? StatusCode { get; }
+
+    /// <summary>
+    /// Tokens the provider billed although the answer was unusable (e.g. an empty completion because
+    /// reasoning used up the output allowance). Charged to the client's budget like any generated tokens.
+    /// </summary>
+    public TokenUsage? BilledUsage { get; }
 }

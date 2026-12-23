@@ -37,7 +37,8 @@ public sealed class ChatService(
         }
 
         // From here on, every return that does not Commit releases the reservation through "using":
-        // blocked input, guardrails unavailable, a refused prompt and provider failures cost the client nothing.
+        // blocked input, guardrails unavailable, a refused prompt and provider failures cost the client
+        // nothing, unless the provider reports tokens it billed anyway.
 
         // All messages go to guardrails in ONE call, so placeholder numbering is consistent
         // across the conversation: the same address is <EMAIL_1> in every message.
@@ -134,8 +135,9 @@ public sealed class ChatService(
 #pragma warning restore CA1031
         {
             GatewayTelemetry.ProviderFailed(activity, ex);
-            var errorType = ex is ProviderFailureException failure ? failure.Kind.ToString() : ex.GetType().Name;
-            return ProviderCall.Ended(new ChatOutcome.ProviderFailed(provider.Name, errorType), usage: null);
+            return ex is ProviderFailureException failure
+                ? ProviderCall.Ended(new ChatOutcome.ProviderFailed(provider.Name, failure.Kind.ToString()), failure.BilledUsage)
+                : ProviderCall.Ended(new ChatOutcome.ProviderFailed(provider.Name, ex.GetType().Name), usage: null);
         }
 
         switch (result)

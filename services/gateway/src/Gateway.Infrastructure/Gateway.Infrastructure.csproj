@@ -10,5 +10,9 @@
     <!-- HttpClientFactory, options, logging: all from the shared framework, no extra packages. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <!-- Azure OpenAI (ADR-0017): the OpenAI library against the v1 endpoint, and Entra ID through
+         the runtime's managed identity. Azure.Identity is the version the API project already uses. -->
+    <PackageReference Include="OpenAI" />
+    <PackageReference Include="Azure.Identity" />
   </ItemGroup>
 </Project>

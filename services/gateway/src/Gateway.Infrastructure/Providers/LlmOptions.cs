@@ -6,7 +6,11 @@ namespace Gateway.Infrastructure.Providers;
 /// <summary>Which provider the gateway uses. Chosen once at startup (ADR-0006, ADR-0017).</summary>
 public enum LlmProviderKind
 {
+    /// <summary>Deterministic echo for local runs and tests (ADR-0006). The default everywhere but Azure.</summary>
     Mock,
+
+    /// <summary>Azure OpenAI with managed identity (ADR-0017). Needs the Llm:AzureOpenAI section.</summary>
+    AzureOpenAI,
 }
 
 /// <summary>The "Llm" configuration section.</summary>

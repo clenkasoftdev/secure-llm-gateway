@@ -115,7 +115,13 @@ The guardrails service must run on `Guardrails:BaseAddress` (default `http://loc
 | `RateLimiting:Clients` / `Anonymous` | 20 / 5 per 10 s, 10 / 1 per 10 s | `TokenLimit`, `TokensPerPeriod`, `ReplenishmentPeriod` |
 | `Budgets:DailyTokenLimit` | `200000` | Per client per UTC day |
 | `Budgets:Clients:<clientId>` | — | Per-client override |
-| `Llm:Provider` | `Mock` | Only `Mock` so far |
+| `Llm:Provider` | `Mock` | `Mock` (local, tests) or `AzureOpenAI` (ADR-0017); anything else stops the app at startup |
 | `Llm:Models:<alias>` | `default` → `mock-echo` | Public model names clients may send, each mapped to a provider-side model or deployment. `default` is required and used when a request names no model (ADR-0017) |
+| `Llm:AzureOpenAI:Endpoint` | — | Required for `AzureOpenAI`; the account endpoint, `https` only. `openai/v1/` is appended |
+| `Llm:AzureOpenAI:ManagedIdentityClientId` | `AZURE_CLIENT_ID` | Client ID of the user-assigned managed identity; no API key is ever used |
+| `Llm:AzureOpenAI:TokenScope` | `https://cognitiveservices.azure.com/.default` | Entra ID scope for the token; `https://ai.azure.com/.default` is also accepted |
+| `Llm:AzureOpenAI:ReasoningEffort` | `low` | Sent as `reasoning_effort`; empty sends none |
+| `Llm:AzureOpenAI:AttemptTimeout` / `TotalTimeout` | `00:01:00` / `00:02:00` | Per attempt and per call including retries; total must exceed attempt |
+| `Llm:AzureOpenAI:MaxRetries` | `2` | 1–5, on 429 (honouring `Retry-After`), 5xx and timeouts. A retried call can be billed again |
 
 Invalid values stop the app at startup. Environment variables use `__` as separator, e.g. `Budgets__DailyTokenLimit=50000`.
