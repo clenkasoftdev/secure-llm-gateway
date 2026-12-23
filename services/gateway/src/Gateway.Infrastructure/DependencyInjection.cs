@@ -8,6 +8,7 @@ using Gateway.Infrastructure.Authentication;
 using Gateway.Infrastructure.Budgets;
 using Gateway.Infrastructure.Guardrails;
 using Gateway.Infrastructure.Providers;
+using Gateway.Infrastructure.Providers.AzureOpenAI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -77,6 +78,9 @@ public static class DependencyInjection
         {
             case LlmProviderKind.Mock:
                 services.AddSingleton<ILlmProvider, MockProvider>();
+                break;
+            case LlmProviderKind.AzureOpenAI:
+                services.AddAzureOpenAIProvider(configuration);
                 break;
             default:
                 throw new InvalidOperationException($"Unsupported LLM provider '{llm.Provider}'.");

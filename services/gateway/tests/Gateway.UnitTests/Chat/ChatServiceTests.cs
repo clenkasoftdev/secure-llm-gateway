@@ -341,4 +341,22 @@ public sealed class ChatServiceTests
 
         Assert.Equal(new ChatOutcome.ProviderFailed("recording", nameof(ProviderFailureKind.RateLimited)), outcome);
     }
+
+    [Fact]
+    public async Task Provider_failure_with_billed_tokens_charges_them()
+    {
+        // An empty answer (reasoning used up the allowance) is a failure for the client, but the
+        // provider billed it; the budget must see those tokens.
+        var budget = new FakeTokenBudget();
+        var provider = new RecordingProvider
+        {
+            ThrowOnCall = new ProviderFailureException(ProviderFailureKind.InvalidResponse, billedUsage: new TokenUsage(30, 100)),
+        };
+        var sut = new ChatService(new FakeGuardrailsClient().ThenAllowUnchanged(), provider, budget, Catalog);
+
+        var outcome = await sut.CompleteAsync(ClientId, TwoMessageRequest(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.ProviderFailed("recording", nameof(ProviderFailureKind.InvalidResponse)), outcome);
+        Assert.Equal(130, budget.Reservations[0].Committed);
+    }
 }
