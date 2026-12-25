@@ -15,7 +15,7 @@ The deployment is a showcase, tested on demand, not a service with users. Paying
 **The environment belongs to the app layer.** It is created and destroyed with the two apps, by the jobs that already exist:
 
 - **Stop a test session:** `apps-destroy` (manual, input `confirm` = `destroy`) removes both apps **and** the environment, with its load balancer and public IPs.
-- **Start one:** a pipeline on `main` (merge or *Run pipeline*), then `apps-apply` after reading `apps-plan`. About 10 to 15 minutes, mostly the environment.
+- **Start one:** a pipeline on `main` (merge or *Run pipeline*), then `apps-apply` after reading `apps-plan`. 10 to 20 minutes, mostly the environment.
 
 Details:
 
@@ -45,7 +45,8 @@ The environment cannot move between states: the platform must destroy its copy b
 - Positive: between test sessions the deployment's fixed cost is the registry; Key Vault, logs and Azure OpenAI are billed by use.
 - Positive: no new jobs, toggles or roles; the existing manual jobs and their safeguards (job input, saved plans) do the work.
 - Negative: **the gateway's URL changes with every start** (new environment, new default domain). `apps-apply` prints it; documents must not promise a fixed URL.
-- Negative: starting a session takes 10 to 15 minutes, stopping several minutes, plus a cold start of the apps (about 70 seconds) on the first request.
+- Negative: starting a session takes 10 to 20 minutes, stopping 20 minutes or more (deleting the environment took over 18 minutes on 25 Dec 2026), plus a cold start of the apps (about 70 seconds) on the first request. The jobs that create or delete the environment have a 60-minute timeout instead of the template's 20.
+- Negative: that time is spent waiting in CI jobs, so each session costs runner minutes (roughly 30 to 45 for start and stop together), counted against the namespace's compute quota.
 - Negative: the subnet is released by Azure some time after the environment is deleted; a start right after a stop may have to be retried.
 - Corrects ADR-0014 (*Tear-down*, "costs nothing without replicas") and `infra/README.md`.
 - Follow-ups: a custom domain if a stable URL is ever needed; a scheduled `apps-destroy` as a safety net if a session is forgotten.
