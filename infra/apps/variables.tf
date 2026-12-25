@@ -16,13 +16,13 @@ variable "runtime_identity_name" {
   default     = "id-slg-runtime"
 }
 
-# The following three must match the names in infra/platform.
 variable "environment_name" {
-  description = "Container Apps environment of the platform layer."
+  description = "Container Apps environment, created by this layer (ADR-0018)."
   type        = string
   default     = "cae-slg-prod"
 }
 
+# The following must match the names in infra/platform.
 variable "virtual_network_name" {
   description = "Virtual network of the platform layer."
   type        = string

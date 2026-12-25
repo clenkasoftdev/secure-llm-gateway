@@ -23,12 +23,12 @@ locals {
 
   # Internal FQDN of guardrails. HTTPS, not http://guardrails: with insecure connections off, the
   # environment redirects HTTP to HTTPS, and HttpClient would turn the redirected POST into a GET.
-  guardrails_url = "https://guardrails.internal.${data.azurerm_container_app_environment.main.default_domain}/"
+  guardrails_url = "https://guardrails.internal.${azurerm_container_app_environment.main.default_domain}/"
 }
 
 resource "azurerm_container_app" "guardrails" {
   name                         = "guardrails"
-  container_app_environment_id = data.azurerm_container_app_environment.main.id
+  container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = data.azurerm_resource_group.apps.name
   revision_mode                = "Single"
   workload_profile_name        = "Consumption"
@@ -119,7 +119,7 @@ resource "azurerm_container_app" "guardrails" {
 
 resource "azurerm_container_app" "gateway" {
   name                         = "gateway"
-  container_app_environment_id = data.azurerm_container_app_environment.main.id
+  container_app_environment_id = azurerm_container_app_environment.main.id
   resource_group_name          = data.azurerm_resource_group.apps.name
   revision_mode                = "Single"
   workload_profile_name        = "Consumption"

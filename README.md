@@ -127,9 +127,9 @@ Both services run as Azure Container Apps in West Europe, deployed by the pipeli
 - **What runs is what was tested.** Only images signed on `main` are copied to the Azure registry, with their signature and SBOM, and Terraform deploys them by digest. `apply` is a manual step after reading the plan.
 - **The gateway is the only public endpoint** (HTTPS only). Guardrails has internal ingress; the subnet's outbound traffic is limited to the Azure services the platform needs.
 - **Secrets stay out of code, CI and Terraform state.** The pepper and API key hashes are written straight to Key Vault (RBAC, purge protection, reachable only from the apps' subnet, every access logged) and reach the gateway as mounted files.
-- **Two layers, rebuildable from zero.** A long-lived platform (network, registry, Key Vault, logs, environment) and the disposable apps, each with its own Terraform state and resource group. The apps can be torn down and redeployed under the same URL; the whole deployment has been rebuilt from the bootstrap by following the runbook.
+- **Two layers, rebuildable from zero.** A long-lived platform (network, registry, Key Vault, logs, Azure OpenAI) and an on-demand layer (Container Apps environment and both apps), each with its own Terraform state and resource group. The environment exists only during test sessions, because it costs money even with no replica running ([ADR-0018](docs/adr/0018-environment-on-demand.md)); each start gets a new URL. The whole deployment has been rebuilt from the bootstrap by following the runbook.
 
-Live: `https://gateway.ambitiousglacier-6c6ab552.westeurope.azurecontainerapps.io`. `/healthz` answers without a key, `/v1/chat` needs one and no keys are issued publicly: to try the API, run it locally as above. The URL changes only when the platform is rebuilt.
+The Azure deployment runs only during test sessions, under a URL that is new each time, so none is listed here. `/healthz` answers without a key, `/v1/chat` needs one and no keys are issued publicly: to try the API, run it locally as above.
 
 ## Continuous integration
 
