@@ -1,7 +1,7 @@
 # OWASP Top 10 for LLM Applications 2026: mapping
 
 - **Reference:** [OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/resource/owasp-genai-llm-top-10-2026/), published by the OWASP GenAI Security Project on 4 August 2026. Canonical text per entry: [GitHub, `2026/final/`](https://github.com/GenAI-Security-Project/GenAI-LLM-Top10/tree/main/2026/final).
-- **System version:** v1.0.0 (December 2026).
+- **System version:** v1.1.0 (December 2026), with Azure OpenAI as the provider in Azure.
 - **Purpose:** check that the [threat model](threat-model.md) misses nothing specific to LLM applications. Threat IDs (`T-GW-11` and so on) and residual risks refer to that document; the evidence for each mitigation is there.
 - **Review:** together with the threat model, and when OWASP publishes a new edition.
 
@@ -18,11 +18,11 @@ The 2026 list covers the model as a component inside an application. secure-llm-
 | Entry | Applies to the gateway | Status | Threats |
 |---|---|---|---|
 | LLM01:2026 Prompt Injection | Yes | Partly mitigated | T-GW-11, T-PR-02 |
-| LLM02:2026 Sensitive Information Disclosure | Yes, the core purpose | Partly mitigated | T-GW-12, T-PR-01, T-PR-02, T-TE-01, T-GW-09 |
+| LLM02:2026 Sensitive Information Disclosure | Yes, the core purpose | Partly mitigated | T-GW-12, T-PR-01, T-PR-02, T-PR-06, T-PR-07, T-TE-01, T-GW-09 |
 | LLM03:2026 Excessive Agency | No: no tools | Not applicable; the contract rejects tool definitions | — |
-| LLM04:2026 Supply Chain | Yes: software; provider terms in future | Partly mitigated | T-IM-01, T-IM-03, T-CI-03, T-PR-04, T-PR-05 |
+| LLM04:2026 Supply Chain | Yes: software, and the provider and model chosen | Partly mitigated | T-IM-01, T-IM-03, T-CI-03, T-PR-04, T-PR-05, T-PR-09 |
 | LLM05:2026 Data and Model Poisoning | No: no training, retrieval or memory | Not applicable | — |
-| LLM06:2026 Unbounded Consumption | Yes | Partly mitigated | T-GW-06, T-GW-07, T-PR-03, T-GR-03, T-TE-03 |
+| LLM06:2026 Unbounded Consumption | Yes | Partly mitigated | T-GW-06, T-GW-07, T-PR-03, T-PR-08, T-GR-03, T-TE-03 |
 | LLM07:2026 Misinformation | No: the gateway cannot judge correctness | Application's responsibility | — |
 | LLM08:2026 Hidden Context Exposure | Barely: no hidden context of its own | Mitigated at the gateway; application's responsibility for its own | T-GW-10 |
 | LLM09:2026 Vector and Embedding Weaknesses | No: no embeddings or similarity search | Not applicable | — |
@@ -51,14 +51,15 @@ The 2026 list covers the model as a component inside an application. secure-llm-
 
 - Personal data is replaced by typed placeholders before the prompt leaves (T-GW-12); placeholders are never re-hydrated, so no mapping exists to leak (T-PR-01).
 - Completions are redacted the same way (T-PR-02).
-- No content in logs, audit events, spans or metrics, tested by searching every signal for the personal data sent (T-TE-01); errors expose types only (T-GW-09).
+- No content in logs, audit events, spans or metrics, tested by searching every signal for the personal data sent (T-TE-01); errors expose types only (T-GW-09). The provider's error messages, which can quote the prompt, are dropped in the adapter (T-PR-06).
+- Provider terms: Azure OpenAI does not use prompts or completions to train models, and the Data Zone Standard deployment keeps processing in the EU data zone (T-PR-01).
 - Per-client token budgets (T-GW-07).
 - The API returns no log-probabilities or confidence scores, which OWASP lists under hardening.
 
 **Remains.**
 
 - The detectors are deterministic (e-mail, phone, IBAN, card): names, free-form addresses and credentials are not detected (residual risk 2). OWASP's "classifiers, not regex alone" is the named-entity detection listed as the next step there.
-- No-train / no-retain terms with a real provider are a *future* item (T-PR-04, T-PR-05).
+- No-retain is not met by default: Azure may keep redacted prompts and completions temporarily for abuse monitoring; switching it off needs Microsoft's approval (T-PR-07, accepted).
 - Token-length side channels are not addressed.
 
 ## LLM03:2026 Excessive Agency
@@ -78,8 +79,9 @@ The 2026 list covers the model as a component inside an application. secure-llm-
 - Software components: lock files with hashes, image digests, Renovate with a minimum release age, vulnerability scans (T-CI-03, T-IM-03).
 - OWASP's "signed SBOM" and "provenance with signing, hashes and immutable references": SBOMs are attached and signed, images are signed keyless and verified before deployment, Terraform deploys by digest only (T-IM-01).
 - No model, adapter or weights are hosted, so the model-specific parts of this entry do not apply.
+- The provider and model are a reviewed decision (ADR-0017): a model offered by Microsoft in the EU data zone, chosen from Azure's own list, pinned by name and version with automatic upgrades off (T-PR-09). The provider is reached keyless, at the account's own endpoint (T-PR-04, T-PR-05).
 
-**Remains.** Dependencies can still be compromised before anyone knows (T-CI-03, partly mitigated). The choice of provider and model, and the provider's terms, are *future* (T-PR-04, T-PR-05).
+**Remains.** Dependencies can still be compromised before anyone knows (T-CI-03, partly mitigated). The model itself is a black box: its behaviour is the provider's responsibility, and a model retired by Microsoft has to be replaced by a merge request.
 
 ## LLM05:2026 Data and Model Poisoning
 
@@ -95,7 +97,8 @@ The 2026 list covers the model as a component inside an application. secure-llm-
 
 - Rate limiting per client and per IP for unauthenticated requests (T-GW-06).
 - Input size validation before any expensive work: message count, characters, model name length, `max_tokens` ≤ 4,096; guardrails has its own body and character limits (T-GW-07, T-GR-03).
-- Hard spending cap: a daily token budget per client, reserved before the provider call and released if nothing reached the provider (T-GW-07, T-PR-03).
+- Hard spending cap: a daily token budget per client, reserved before the provider call, released if nothing was billed, and charged with the provider's actual usage otherwise (T-GW-07, T-PR-03, T-PR-08). On Azure's side the deployment's capacity is a second, hard ceiling (T-PR-08).
+- Reasoning models spend output tokens before they answer: a request whose `max_tokens` is used up without an answer gets its own `422 output-limit-reached`, is charged, and is not retried (T-PR-08).
 - Resource allocation: at most two replicas in Azure.
 - Graceful degradation: timeouts, retries and a circuit breaker; guardrails down means 503, not a queue (T-GW-13, T-PR-03).
 - Model extraction: no log-probabilities are returned, and every client is bound by its budget.

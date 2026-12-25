@@ -4,7 +4,7 @@ A small gateway, built to production standards, that sits between business appli
 
 > **Why this exists:** teams adopting LLMs typically call provider APIs directly from each app. That scatters API keys, leaks PII into third-party logs, and makes cost and abuse invisible. This gateway centralises those concerns behind one API, with guardrails that **fail closed**.
 
-**Status:** v1.0, a reference implementation maintained by one person. The gateway, guardrails, CI, signed images and the Azure deployment are complete and tested; only the **Mock** provider exists so far, so it runs without any LLM account. Its threats and remaining risks are documented in the [threat model](docs/threat-model.md).
+**Status:** v1.1, a reference implementation maintained by one person. The gateway, guardrails, CI, signed images and the Azure deployment are complete and tested. In Azure the gateway calls **Azure OpenAI** (EU data zone, managed identity, no key); locally it uses the **Mock** provider, so it runs without any LLM account. Its threats and remaining risks are documented in the [threat model](docs/threat-model.md).
 
 This project lives on [GitLab](https://gitlab.com/clenkasoft/secure-llm-gateway); [GitHub](https://github.com/clenkasoftdev/secure-llm-gateway) has a read-only mirror. Issues and merge requests go to GitLab: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -14,7 +14,7 @@ This project lives on [GitLab](https://gitlab.com/clenkasoft/secure-llm-gateway)
 
 | Capability | Where |
 |---|---|
-| Single `POST /v1/chat` API behind a provider interface; **Mock** provider today, Azure OpenAI and Anthropic planned | Gateway (.NET) |
+| Single `POST /v1/chat` API behind a provider interface: **Azure OpenAI** in Azure (EU data zone, managed identity), **Mock** locally; Claude in Microsoft Foundry planned | Gateway (.NET) |
 | Client authentication: API keys (HMAC-hashed at rest) or Entra ID JWT | Gateway |
 | Per-client rate limiting and token / cost budgets | Gateway |
 | PII detection & redaction (e-mail, IBAN with mod-97, card numbers with Luhn, phone) | Guardrails (Python) |
@@ -35,7 +35,7 @@ flowchart LR
         gw -->|inspect input / output<br/>internal only| gr
     end
 
-    gw -->|redacted prompt| llm[(LLM provider<br/>Mock today)]
+    gw -->|redacted prompt| llm[(Azure OpenAI in Azure<br/>Mock locally)]
     gw -.->|traces, metrics, logs<br/>no content| otel[(Grafana locally ·<br/>Application Insights in Azure)]
     gr -.-> otel
 ```
@@ -126,6 +126,7 @@ Both services run as Azure Container Apps in West Europe, deployed by the pipeli
 - **No stored Azure credential.** Each job exchanges its short-lived GitLab ID token for an Entra ID token of a managed identity that trusts only `main` of this project. The pipeline cannot assign roles; Azure Policy denies the settings it could otherwise weaken.
 - **What runs is what was tested.** Only images signed on `main` are copied to the Azure registry, with their signature and SBOM, and Terraform deploys them by digest. `apply` is a manual step after reading the plan.
 - **The gateway is the only public endpoint** (HTTPS only). Guardrails has internal ingress; the subnet's outbound traffic is limited to the Azure services the platform needs.
+- **The model is reached without a key.** Azure OpenAI (Data Zone Standard, EU) accepts only Entra ID tokens, enforced by Azure Policy, and only from the apps' subnet; the gateway calls it with its managed identity ([ADR-0017](docs/adr/0017-azure-openai-provider.md)).
 - **Secrets stay out of code, CI and Terraform state.** The pepper and API key hashes are written straight to Key Vault (RBAC, purge protection, reachable only from the apps' subnet, every access logged) and reach the gateway as mounted files.
 - **Two layers, rebuildable from zero.** A long-lived platform (network, registry, Key Vault, logs, Azure OpenAI) and an on-demand layer (Container Apps environment and both apps), each with its own Terraform state and resource group. The environment exists only during test sessions, because it costs money even with no replica running ([ADR-0018](docs/adr/0018-environment-on-demand.md)); each start gets a new URL. The whole deployment has been rebuilt from the bootstrap by following the runbook.
 
@@ -160,10 +161,12 @@ Every merge request runs a pipeline that must pass before merging ([ADR-0007](do
 - [x] Separate platform and app layers in Azure, with a tear-down job for the apps; runbook from zero
 - [x] OpenTelemetry in both services, without content; Grafana locally, Application Insights (Entra ID only) in Azure
 - [x] Threat model (STRIDE) and OWASP Top 10 for LLM Applications 2026 mapping
+- [x] Azure OpenAI as the first real provider: EU data zone, managed identity, model catalog, provider refusals and output limit as their own outcomes
+- [x] The Container Apps environment only during test sessions, to avoid its idle cost
 
 Next, taken from the [residual risks](docs/threat-model.md#7-residual-risks-ranked):
 
-- [ ] A real provider (Azure OpenAI with managed identity), with no-train / no-retain terms
+- [ ] Claude in Microsoft Foundry as second provider, with routing by data residency per client
 - [ ] Named-entity detection for names and addresses, behind the same detector interface
 - [ ] Service-to-service authentication between gateway and guardrails
 - [ ] Rate limits and budgets in a shared store, so they hold across replicas
