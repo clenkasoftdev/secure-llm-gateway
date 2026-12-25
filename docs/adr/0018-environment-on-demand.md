@@ -1,6 +1,6 @@
 # ADR-0018: Container Apps environment on demand
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-26, for v1.1.0; migrated and tested in Azure, see [Migration](#migration-once))
 - **Date:** 2026-12-25
 - **Supersedes:** in [ADR-0015](0015-platform-and-app-layers.md), the Container Apps environment as part of the platform layer, its `prevent_destroy`, and the stable URL after `apps-destroy`
 
@@ -32,6 +32,8 @@ The environment cannot move between states: the platform must destroy its copy b
 1. In the pipeline of the merge: `apps-destroy` removes the apps (the environment is not yet in the apps state).
 2. In the same pipeline: `platform-apply` destroys the platform's environment and its diagnostic setting. Its saved plan stays valid, since `apps-destroy` does not touch the platform state.
 3. Now or at the next test session, in a **new** pipeline (the merge pipeline's `apps-plan` was made before step 1, so Terraform refuses it): `apps-apply` creates the environment and the apps in the app layer.
+
+Done on 25 and 26 December 2026. Deleting the environment took longer than the jobs' 20-minute timeout at the time, so `platform-apply` was cut off while Azure finished the delete; a new pipeline's plan then found it gone and only updated the state. The jobs that create or delete the environment have had a 60-minute timeout since. The first `apps-apply` created the environment in `rg-slg-prod-apps` with a new default domain, and chat requests through it worked, including the `output-limit-reached` outcome of ADR-0017. The `removed` blocks were deleted from `infra/platform` afterwards.
 
 ## Alternatives considered
 

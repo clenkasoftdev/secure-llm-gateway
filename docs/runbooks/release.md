@@ -49,7 +49,7 @@ done
 
 ## 5. Deploy to Azure
 
-Every `main` pipeline builds new images, so Azure runs whatever the last `apps-apply` deployed. To run exactly the release, use the `main` pipeline of the tagged commit: check that `apps-plan` changes only the two images' digests, then run `apps-apply`. If Terraform reports the saved plan as stale (the state changed after the plan), retry `apps-plan` in the same pipeline and apply again.
+Every `main` pipeline builds new images, so Azure runs whatever the last `apps-apply` deployed. The environment exists only during test sessions ([ADR-0018](../adr/0018-environment-on-demand.md)), so this step is optional. To run exactly the release, use the `main` pipeline of the tagged commit: `apps-plan` either creates the environment and both apps (no session running) or changes only the two images' digests (a session running), then run `apps-apply`, and `apps-destroy` when done. If Terraform reports the saved plan as stale (the state changed after the plan), retry `apps-plan` in the same pipeline and apply again.
 
 ## 6. GitLab release
 

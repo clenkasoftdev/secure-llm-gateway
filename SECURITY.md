@@ -27,7 +27,7 @@ Please **do not** open a public issue. Report vulnerabilities by e-mail to **sec
 Released images are in this project's container registry, tagged with the version. A valid signature proves that the image was built by this project's pipeline on `main`:
 
 ```bash
-image=registry.gitlab.com/clenkasoft/secure-llm-gateway/gateway:v1.0.0   # or .../guardrails:v1.0.0
+image=registry.gitlab.com/clenkasoft/secure-llm-gateway/gateway:v1.1.0   # or .../guardrails:v1.1.0
 identity='https://gitlab.com/clenkasoft/secure-llm-gateway//.gitlab-ci.yml@refs/heads/main'
 
 cosign verify "$image" \

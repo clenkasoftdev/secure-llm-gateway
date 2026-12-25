@@ -19,7 +19,7 @@ Format: lightweight [MADR](https://adr.github.io/madr/). One decision per file, 
 | [0014](0014-azure-container-apps-deployment.md) | Deployment to Azure Container Apps | Accepted, partly superseded by 0015 |
 | [0015](0015-platform-and-app-layers.md) | Platform and app layers | Accepted, partly superseded by 0018 |
 | [0016](0016-observability-with-opentelemetry.md) | Observability with OpenTelemetry | Accepted |
-| [0017](0017-azure-openai-provider.md) | Azure OpenAI as the first real provider | Proposed |
-| [0018](0018-environment-on-demand.md) | Container Apps environment on demand | Proposed |
+| [0017](0017-azure-openai-provider.md) | Azure OpenAI as the first real provider | Accepted |
+| [0018](0018-environment-on-demand.md) | Container Apps environment on demand | Accepted |
 
 New ADRs: copy [`template.md`](template.md).

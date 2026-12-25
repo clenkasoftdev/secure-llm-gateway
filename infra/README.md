@@ -17,7 +17,6 @@ infra/
 │   ├── keyvault.tf              # Key Vault (RBAC) and its audit log
 │   ├── monitoring.tf            # Log Analytics workspace, Application Insights (Entra ID only)
 │   ├── openai.tf                # Azure OpenAI account and model deployment
-│   ├── environment.tf           # removed blocks: the environment moved to apps/ (ADR-0018)
 │   └── .terraform.lock.hcl      # exact provider version and hashes
 └── apps/                        # on demand: environment and the two apps (state apps.tfstate)
     ├── versions.tf, providers.tf, variables.tf, outputs.tf
