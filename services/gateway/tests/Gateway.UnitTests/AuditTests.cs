@@ -68,6 +68,7 @@ public sealed class AuditTests
         Assert.Equal("budget_exceeded", From(new ChatOutcome.BudgetExceeded(At)).Outcome);
         Assert.Equal("model_not_available", From(new ChatOutcome.ModelNotAvailable("gpt-x")).Outcome);
         Assert.Equal("provider_refused", From(new ChatOutcome.ProviderRefused("azure.ai.openai", InspectionDirection.Input, "content_filter")).Outcome);
+        Assert.Equal("output_limit_reached", From(new ChatOutcome.OutputLimitReached("azure.ai.openai", 200)).Outcome);
         Assert.Equal("invalid_request", AuditEvent.ForInvalidRequest("team-a", At, Duration, null).Outcome);
     }
 
@@ -84,6 +85,7 @@ public sealed class AuditTests
             new ChatOutcome.BudgetExceeded(At),
             new ChatOutcome.ModelNotAvailable("gpt-x"),
             new ChatOutcome.ProviderRefused("p", InspectionDirection.Output, "content_filter"),
+            new ChatOutcome.OutputLimitReached("p", 200),
             new ChatOutcome.ProviderFailed("p", "Timeout"),
         ];
         var outcomeTypes = typeof(ChatOutcome).GetNestedTypes().Where(t => t.IsSubclassOf(typeof(ChatOutcome)));

@@ -35,6 +35,12 @@ public abstract record ChatOutcome
     /// </summary>
     public sealed record ProviderRefused(string Provider, InspectionDirection Direction, string Reason) : ChatOutcome;
 
+    /// <summary>
+    /// The model used the client's whole output allowance (<see cref="MaxTokens"/>) without producing an
+    /// answer. The client can fix it by allowing more output; the billed tokens are charged.
+    /// </summary>
+    public sealed record OutputLimitReached(string Provider, int MaxTokens) : ChatOutcome;
+
     /// <summary>The LLM provider call failed. Only the kind of failure is kept, never content.</summary>
     public sealed record ProviderFailed(string Provider, string ErrorType) : ChatOutcome;
 

@@ -162,10 +162,16 @@ internal sealed class AzureOpenAIProvider(
             .Where(part => part.Kind == ChatMessageContentPartKind.Text)
             .Select(part => part.Text));
 
-        // No text at all: typically reasoning used up the whole output allowance (finish_reason "length").
-        // An empty answer is not a success, but its tokens were billed, so they are reported.
         if (string.IsNullOrEmpty(text))
         {
+            // Reasoning used up the whole output allowance before any answer (finish_reason "length"):
+            // the request's own limit, reported as such so the client can raise it.
+            if (completion.FinishReason == ChatFinishReason.Length)
+            {
+                return new ProviderResult.OutputLimitReached(usage);
+            }
+
+            // No text for no stated reason: not a success, but billed, so the tokens are reported.
             throw new ProviderFailureException(ProviderFailureKind.InvalidResponse, billedUsage: usage);
         }
 

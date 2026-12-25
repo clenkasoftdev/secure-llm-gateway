@@ -22,6 +22,7 @@ internal static partial class ChatEndpoints
     public const string BudgetExceededProblemType = "urn:secure-llm-gateway:problem:budget-exceeded";
     public const string ModelNotAvailableProblemType = "urn:secure-llm-gateway:problem:model-not-available";
     public const string ProviderRefusedProblemType = "urn:secure-llm-gateway:problem:provider-refused";
+    public const string OutputLimitReachedProblemType = "urn:secure-llm-gateway:problem:output-limit-reached";
 
     public static IEndpointRouteBuilder MapChatEndpoints(this IEndpointRouteBuilder app)
     {
@@ -75,8 +76,8 @@ internal static partial class ChatEndpoints
 
         // Each outcome maps to exactly one status code, chosen so a client can tell what to do:
         //   400 – the requested model does not exist here: choose one of the listed models.
-        //   422 – the content itself was refused, by guardrails or by the provider's own policy:
-        //         retrying the same request will fail again.
+        //   422 – the content itself was refused, by guardrails or by the provider's own policy, or
+        //         max_tokens was too small for any answer: retrying the same request will fail again.
         //   503 – our safety dependency is down: retry later (fail closed, ADR-0005).
         //   502 – the upstream provider failed: retry later, or try another model.
         //   429 – the client's token budget is used up: retry after the period resets (Retry-After).
@@ -145,6 +146,17 @@ internal static partial class ChatEndpoints
                         ["reason"] = refused.Reason,
                     });
 
+            case ChatOutcome.OutputLimitReached limit:
+                // The client's own limit, not a provider fault: say so, and how to fix it. Reasoning
+                // models spend part of the allowance before they write, so small limits can leave none.
+                LogOutputLimitReached(logger, limit.Provider, clientId, limit.MaxTokens);
+                return TypedResults.Problem(
+                    statusCode: StatusCodes.Status422UnprocessableEntity,
+                    type: OutputLimitReachedProblemType,
+                    title: "The output limit was reached before the model produced an answer",
+                    detail: "The model's reasoning used the whole max_tokens allowance. Send the request with a higher max_tokens, or without it for the default.",
+                    extensions: new Dictionary<string, object?> { ["max_tokens"] = limit.MaxTokens });
+
             case ChatOutcome.ProviderFailed failed:
                 LogProviderFailed(logger, failed.Provider, failed.ErrorType);
                 return TypedResults.Problem(
@@ -193,6 +205,10 @@ internal static partial class ChatEndpoints
     [LoggerMessage(EventId = 1006, Level = LogLevel.Information,
         Message = "LLM provider {Provider} refused the {Direction}: {Reason}")]
     private static partial void LogProviderRefused(ILogger logger, string provider, InspectionDirection direction, string reason);
+
+    [LoggerMessage(EventId = 1007, Level = LogLevel.Information,
+        Message = "LLM provider {Provider} used the whole output limit of {MaxTokens} tokens for {ClientId} without an answer")]
+    private static partial void LogOutputLimitReached(ILogger logger, string provider, string clientId, int maxTokens);
 
     [LoggerMessage(EventId = 1003, Level = LogLevel.Error,
         Message = "LLM provider {Provider} failed with {ErrorType}")]

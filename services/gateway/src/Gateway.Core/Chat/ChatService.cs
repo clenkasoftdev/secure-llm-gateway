@@ -151,6 +151,11 @@ public sealed class ChatService(
                 return ProviderCall.Ended(
                     new ChatOutcome.ProviderRefused(provider.Name, refused.Direction, refused.Reason), refused.Usage);
 
+            case ProviderResult.OutputLimitReached limit:
+                GatewayTelemetry.ProviderOutputLimitReached(activity, provider.Name, request.Model, limit.Usage, clientId);
+                return ProviderCall.Ended(
+                    new ChatOutcome.OutputLimitReached(provider.Name, request.MaxOutputTokens), limit.Usage);
+
             // Unreachable while ProviderResult stays a closed set. If a case is ever added without
             // being handled here, the request fails as a provider failure: never as a success.
             default:

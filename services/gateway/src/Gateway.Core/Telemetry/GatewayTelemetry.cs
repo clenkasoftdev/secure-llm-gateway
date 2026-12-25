@@ -24,6 +24,9 @@ public static class GatewayTelemetry
     private static readonly ActivitySource Source = new(Name);
     private static readonly Meter Meter = new(Name);
 
+    // gen_ai.response.finish_reasons is an array in the conventions; one instance, never changed.
+    private static readonly string[] LengthFinishReason = ["length"];
+
     private static readonly Counter<long> Requests = Meter.CreateCounter<long>(
         "slg.chat.requests", "{request}", "Chat requests by outcome, as in the audit event.");
 
@@ -175,6 +178,26 @@ public static class GatewayTelemetry
             activity.SetTag("gen_ai.usage.input_tokens", billed.InputTokens);
             activity.SetTag("gen_ai.usage.output_tokens", billed.OutputTokens);
         }
+    }
+
+    /// <summary>
+    /// Records a call that used the whole output allowance without an answer. Not an error of the call
+    /// either: the provider answered as asked. Finish reason "length" as in the GenAI conventions; the
+    /// billed tokens count in the usage metric.
+    /// </summary>
+    internal static void ProviderOutputLimitReached(
+        Activity? activity, string provider, string requestedModel, TokenUsage usage, string clientId)
+    {
+        RecordTokenUsage(provider, requestedModel, responseModel: null, usage, clientId);
+
+        if (activity is null)
+        {
+            return;
+        }
+
+        activity.SetTag("gen_ai.response.finish_reasons", LengthFinishReason);
+        activity.SetTag("gen_ai.usage.input_tokens", usage.InputTokens);
+        activity.SetTag("gen_ai.usage.output_tokens", usage.OutputTokens);
     }
 
     /// <summary>Marks the provider call as failed, by exception TYPE only (ADR-0004).</summary>

@@ -60,6 +60,7 @@ public sealed record AuditEvent(
                 BlockedDirection = ToWire(r.Direction),
                 BlockReasons = [r.Reason],
             },
+            ChatOutcome.OutputLimitReached => empty with { Outcome = "output_limit_reached" },
             ChatOutcome.ProviderFailed => empty with { Outcome = "provider_failed" },
             ChatOutcome.BudgetExceeded => empty with { Outcome = "budget_exceeded" },
             _ => empty with { Outcome = "unknown" },

@@ -42,6 +42,7 @@ request → authenticate → rate limit → validate → resolve model → reser
 | `401` | Missing or invalid credentials. Identical for every reason | — |
 | `422` | Blocked by guardrails policy; `direction` and `reasons` in the body | `…:blocked` |
 | `422` | Refused by the LLM provider's own content policy; `direction` and `reason` in the body | `…:provider-refused` |
+| `422` | `max_tokens` used up before the model produced an answer (reasoning counts against it); `max_tokens` in the body. Raise it, or leave it out for the default | `…:output-limit-reached` |
 | `429` | Rate limit hit; retry after `Retry-After` seconds | `…:rate-limited` |
 | `429` | Daily token budget used up; `resets_at` in the body | `…:budget-exceeded` |
 | `502` | LLM provider failed (timeout, throttled, unavailable, invalid answer) | `…:provider-failed` |
@@ -61,7 +62,7 @@ Every endpoint requires an authenticated client by default (fallback policy); on
 ## Rate limits and budgets
 
 - **Rate limit:** token bucket per client (default burst 20, then 5 per 10 s). Requests without valid credentials share a stricter bucket per IP address, which throttles key guessing.
-- **Token budget:** per client per UTC day (default 200,000 tokens, overridable per client). The worst case (input estimate + `max_tokens`) is reserved before the call; actual usage is charged afterwards; nothing is charged if the request is blocked or fails before the provider answers. Blocked *output* is charged: the provider already produced it.
+- **Token budget:** per client per UTC day (default 200,000 tokens, overridable per client). The worst case (input estimate + `max_tokens`) is reserved before the call; actual usage is charged afterwards; nothing is charged if the request is blocked or fails before the provider answers. Blocked *output* is charged: the provider already produced it. So is an answer that ran out of `max_tokens` (`output-limit-reached`): the provider billed the tokens.
 
 Both live in memory per replica; see [SECURITY.md](../../SECURITY.md).
 
