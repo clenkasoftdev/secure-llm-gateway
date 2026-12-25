@@ -36,6 +36,13 @@ public abstract record ProviderResult
     /// <see cref="Usage"/> is set when tokens were generated and billed before the refusal.
     /// </summary>
     public sealed record Refused(InspectionDirection Direction, string Reason, TokenUsage? Usage) : ProviderResult;
+
+    /// <summary>
+    /// The model used the whole output allowance (<see cref="ProviderRequest.MaxOutputTokens"/>) before it
+    /// produced any answer, typically on reasoning. An answer, not a failure: the request's own limit
+    /// was too small, a retry with the same limit ends the same way, and the tokens were billed.
+    /// </summary>
+    public sealed record OutputLimitReached(TokenUsage Usage) : ProviderResult;
 }
 
 public interface ILlmProvider
@@ -66,7 +73,11 @@ public enum ProviderFailureKind
     /// <summary>The provider rejected the request itself (authentication, permissions, a malformed request).</summary>
     Rejected,
 
-    /// <summary>The provider answered, but with nothing usable: unparsable, or an empty completion.</summary>
+    /// <summary>
+    /// The provider answered, but with nothing usable: unparsable, or an empty completion for no stated
+    /// reason. An empty completion because the output limit was reached is
+    /// <see cref="ProviderResult.OutputLimitReached"/>, not this.
+    /// </summary>
     InvalidResponse,
 }
 

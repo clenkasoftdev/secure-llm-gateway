@@ -359,4 +359,22 @@ public sealed class ChatServiceTests
         Assert.Equal(new ChatOutcome.ProviderFailed("recording", nameof(ProviderFailureKind.InvalidResponse)), outcome);
         Assert.Equal(130, budget.Reservations[0].Committed);
     }
+
+    [Fact]
+    public async Task Output_limit_reached_is_its_own_outcome_and_charges_the_billed_tokens()
+    {
+        var guardrails = new FakeGuardrailsClient().ThenAllowUnchanged();
+        var budget = new FakeTokenBudget();
+        var provider = new RecordingProvider { Result = new ProviderResult.OutputLimitReached(new TokenUsage(30, 200)) };
+        var sut = new ChatService(guardrails, provider, budget, Catalog);
+        var request = TwoMessageRequest();
+
+        var outcome = await sut.CompleteAsync(ClientId, request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new ChatOutcome.OutputLimitReached("recording", request.MaxOutputTokens), outcome);
+        Assert.Equal(230, budget.Reservations[0].Committed);
+
+        // Nothing to inspect on the way out: there is no output.
+        Assert.Equal(InspectionDirection.Input, Assert.Single(guardrails.Calls).Direction);
+    }
 }

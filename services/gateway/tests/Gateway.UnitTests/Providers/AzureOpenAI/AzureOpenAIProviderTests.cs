@@ -185,16 +185,40 @@ public sealed class AzureOpenAIProviderTests : IDisposable
         Assert.Equal(new ProviderResult.Refused(InspectionDirection.Output, AzureOpenAIProvider.ModelRefusalReason, new TokenUsage(12, 7)), refused);
     }
 
-    [Fact]
-    public async Task Treats_an_empty_answer_as_invalid_but_reports_the_billed_tokens()
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task Reports_an_answer_cut_off_by_the_output_limit_as_such(string? content)
     {
-        // Typical cause: reasoning used up the whole output allowance (finish_reason "length").
-        _endpoint.Then(() => AzureOpenAIResponses.Completion(content: "", finishReason: "length"));
+        // Reasoning used up the whole allowance before any text (finish_reason "length"): the request's
+        // own limit, not a provider fault. Recorded from gpt-5.4-mini with max_tokens 200 (25 Dec 2026).
+        _endpoint.Then(() => AzureOpenAIResponses.Completion(content: content, finishReason: "length"));
+
+        var limit = Assert.IsType<ProviderResult.OutputLimitReached>(await CompleteAsync());
+
+        Assert.Equal(new TokenUsage(12, 7), limit.Usage);
+    }
+
+    [Fact]
+    public async Task Treats_an_empty_answer_for_no_stated_reason_as_invalid_but_reports_the_billed_tokens()
+    {
+        _endpoint.Then(() => AzureOpenAIResponses.Completion(content: "", finishReason: "stop"));
 
         var failure = await FailAsync();
 
         Assert.Equal(ProviderFailureKind.InvalidResponse, failure.Kind);
         Assert.Equal(new TokenUsage(12, 7), failure.BilledUsage);
+    }
+
+    [Fact]
+    public async Task Returns_a_truncated_answer_with_text_as_a_completion()
+    {
+        // Text, but cut off by the limit: the usual OpenAI behaviour, and still an answer.
+        _endpoint.Then(() => AzureOpenAIResponses.Completion(content: "Hello the", finishReason: "length"));
+
+        var completed = Assert.IsType<ProviderResult.Completed>(await CompleteAsync());
+
+        Assert.Equal("Hello the", completed.Completion.Content);
     }
 
     [Fact]

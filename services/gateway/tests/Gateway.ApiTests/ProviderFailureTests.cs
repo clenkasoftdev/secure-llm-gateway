@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Gateway.Core.Chat;
 using Gateway.Core.Guardrails;
 using Gateway.Core.Providers;
 using Microsoft.AspNetCore.TestHost;
@@ -77,6 +78,41 @@ public sealed class ProviderFailureTests(GatewayApiFactory factory) : IClassFixt
 
         Assert.Contains(factory.Audit.Events, e =>
             e.Outcome == "provider_refused" && e.BlockedDirection == expected && e.ClientId == GatewayApiFactory.ClientId);
+    }
+
+    [Fact]
+    public async Task Output_limit_reached_returns_422_with_the_limit_and_a_hint()
+    {
+        using var limited = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ILlmProvider>();
+            services.AddSingleton<ILlmProvider>(new LimitReachingProvider());
+        }));
+        using var client = limited.CreateAuthenticatedClient();
+        using var content = new StringContent(
+            """{"messages":[{"role":"user","content":"hi"}],"max_tokens":200}""", Encoding.UTF8, "application/json");
+
+        using var response = await client.PostAsync(
+            new Uri("/v1/chat", UriKind.Relative), content, TestContext.Current.CancellationToken);
+        var body = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+
+        // Not a 502: nothing failed upstream, and retrying with the same limit would end the same way.
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        using var json = JsonDocument.Parse(body);
+        Assert.Equal("urn:secure-llm-gateway:problem:output-limit-reached", json.RootElement.GetProperty("type").GetString());
+        Assert.Equal(200, json.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.Contains("max_tokens", json.RootElement.GetProperty("detail").GetString(), StringComparison.Ordinal);
+
+        Assert.Contains(factory.Audit.Events, e =>
+            e.Outcome == "output_limit_reached" && e.ClientId == GatewayApiFactory.ClientId);
+    }
+
+    private sealed class LimitReachingProvider : ILlmProvider
+    {
+        public string Name => "limited";
+
+        public Task<ProviderResult> CompleteAsync(ProviderRequest request, CancellationToken cancellationToken) =>
+            Task.FromResult<ProviderResult>(new ProviderResult.OutputLimitReached(new TokenUsage(10, request.MaxOutputTokens)));
     }
 
     private sealed class RefusingProvider(InspectionDirection direction) : ILlmProvider
