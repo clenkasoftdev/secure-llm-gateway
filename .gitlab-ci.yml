@@ -475,11 +475,11 @@ publish-guardrails-image:
       artifacts: false
 
 # ---------------------------------------------------------------------------
-# Infrastructure: Terraform for Azure (ADR-0014, ADR-0015)
+# Infrastructure: Terraform for Azure (ADR-0014, ADR-0015, ADR-0018)
 # ---------------------------------------------------------------------------
 # Two layers, each with its own state and resource group:
-#   platform  network, registry, Key Vault, logs, Container Apps environment: long-lived
-#   apps      the two container apps: deployed with every release, and the only layer torn down
+#   platform  network, registry, Key Vault, logs, Azure OpenAI: long-lived, costs (almost) nothing idle
+#   apps      Container Apps environment and the two apps: started for test sessions, torn down after
 #
 # Merge requests check the Terraform code WITHOUT any Azure access. Only pipelines on main get
 # an Azure token: the managed identity id-slg-deploy trusts exactly the subject
@@ -489,7 +489,7 @@ publish-guardrails-image:
 #   platform-apply  main, manual: applies exactly that saved plan
 #   apps-plan       main: plan of the apps with the images just published, saved as an artifact
 #   apps-apply      main, manual: applies exactly that saved plan, then checks the public endpoint
-#   apps-destroy    main, manual, input confirm=destroy: removes the two apps only
+#   apps-destroy    main, manual, input confirm=destroy: removes the apps and their environment
 # The platform has no destroy job: its registry is where every deployment comes from, and its
 # Key Vault cannot be deleted for good anyway (purge protection). Tearing it down is an Owner
 # action (docs/runbooks/azure-from-scratch.md).
@@ -683,7 +683,7 @@ apps-destroy:
   inputs:
     confirm:
       default: "no"
-      description: Type destroy to remove the two container apps.
+      description: Type destroy to remove the container apps and their environment.
   script:
     - |
       if [ "${{ job.inputs.confirm }}" != "destroy" ]; then
@@ -694,6 +694,7 @@ apps-destroy:
     # Destroy does not use the images, but Terraform requires every variable to have a value.
     - export TF_VAR_gateway_image="unused@sha256:$(printf '0%.0s' $(seq 1 64))"
     - export TF_VAR_guardrails_image="$TF_VAR_gateway_image"
-    # Only the apps state: registry, Key Vault, network and environment are not part of it, so the
-    # next pipeline can publish and deploy again. The URL stays the same (same environment).
+    # Only the apps state: the two apps and the environment (ADR-0018), which ends its fixed cost
+    # (load balancer, public IPs). Registry, Key Vault and network stay in the platform, so the
+    # next pipeline can publish and deploy again, under a new URL (new environment, new domain).
     - terraform destroy -auto-approve -lock-timeout=5m

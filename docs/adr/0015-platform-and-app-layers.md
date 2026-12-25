@@ -1,6 +1,6 @@
 # ADR-0015: Platform and app layers
 
-- **Status:** Accepted (released with v0.7.1, 2026-12-19)
+- **Status:** Accepted (released with v0.7.1, 2026-12-19); the environment in the platform layer, and the stable URL after `apps-destroy`, superseded by [ADR-0018](0018-environment-on-demand.md)
 - **Date:** 2026-12-19
 - **Supersedes:** the single Terraform state and resource group of [ADR-0014](0014-azure-container-apps-deployment.md), and its decision to ship without a tear-down job
 

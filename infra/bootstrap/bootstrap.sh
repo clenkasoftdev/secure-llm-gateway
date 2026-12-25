@@ -149,9 +149,10 @@ fi
 # a stolen pipeline token can change the app's resources, but cannot grant anyone anything.
 # Scopes are this project's resource groups; they contain nothing else.
 #
-# Deploy identity: Contributor on both layers. On the platform this also covers what an app in
-# the apps group needs from there: joining the environment and attaching the runtime identity
-# (Microsoft.App/managedEnvironments/join/action, .../userAssignedIdentities/assign/action).
+# Deploy identity: Contributor on both layers. On the platform this also covers what the apps
+# group needs from there: placing the environment in the platform's subnet and attaching the
+# runtime identity (Microsoft.Network/virtualNetworks/subnets/join/action,
+# Microsoft.ManagedIdentity/userAssignedIdentities/assign/action; ADR-0018).
 assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$platform_rg_id"
 assign "$deploy_principal"  ServicePrincipal "Contributor"                   "$apps_rg_id"
 assign "$deploy_principal"  ServicePrincipal "AcrPush"                       "$platform_rg_id"
