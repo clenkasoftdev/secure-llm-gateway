@@ -1,8 +1,8 @@
 # Threat model
 
 - **Method:** STRIDE per element on a data flow diagram, a short privacy review borrowed from LINDDUN, and a separate mapping against the OWASP Top 10 for LLM Applications. See [Methods](#methods) below.
-- **System version:** v1.0.0 (December 2026), as deployed in Azure and run locally with `docker compose`.
-- **Review:** with every ADR that changes a component, a data flow or a trust boundary, and at least once per release. Last review: 2026-12-20.
+- **System version:** v1.1.0 (December 2026), with Azure OpenAI as the provider in Azure ([ADR-0017](adr/0017-azure-openai-provider.md)), and run locally with `docker compose` and the Mock provider.
+- **Review:** with every ADR that changes a component, a data flow or a trust boundary, and at least once per release. Last review: 2026-12-25.
 
 Every mitigation below points to its **evidence**: the ADR that decided it, and the code, configuration or test that shows it exists. A mitigation without evidence is marked as such.
 
@@ -31,17 +31,17 @@ secure-llm-gateway sits between business applications and LLM providers: it auth
 
 **In scope**
 
-- At runtime, as deployed in Azure: the client's connection, the gateway, guardrails, the LLM provider call, Key Vault, the container registry, Log Analytics and Application Insights.
+- At runtime, as deployed in Azure: the client's connection, the gateway, guardrails, the call to Azure OpenAI and its account configuration (authentication, network rules, deployment), Key Vault, the container registry, Log Analytics and Application Insights.
 - The local stack (`compose.yaml`, `compose.observability.yaml`) where it differs.
 - The delivery chain: GitLab CI, dependencies and base images, signing, publishing, Terraform with OIDC, Renovate.
 
 **Out of scope**
 
 - The Azure platform itself and GitLab.com's infrastructure (shared responsibility; we rely on their controls).
-- The internals of LLM providers: what they do with redacted prompts is governed by contract, not by this system.
+- The internals of the LLM provider: what Azure OpenAI does with redacted prompts is governed by Microsoft's terms, not by this system; the part those terms leave open is an accepted risk (T-PR-07).
 - The business applications calling the gateway, and what they do with completions.
 - Developer workstations (WSL, dev container). They are hardened separately; this model assumes a developer's machine is not compromised. A compromised workstation is equivalent to attacker X6 (section 3).
-- Real providers: only the Mock provider exists in v1.0.0. Threats that apply once a real provider is added are listed and marked *future*.
+- Further providers: Claude in Microsoft Foundry is planned for v1.2 and gets its threats with its ADR.
 
 ## 2. Assets
 
@@ -49,11 +49,11 @@ secure-llm-gateway sits between business applications and LLM providers: it auth
 |---|---|---|
 | A1 | Prompts and completions in transit, and the personal data in them | The core promise: nothing sensitive leaves unredacted, nothing is kept |
 | A2 | API keys, their pepper and hashes | Whoever holds a valid key can spend its budget and send data through the gateway |
-| A3 | Token budgets | Directly money once a paid provider is used |
+| A3 | Token budgets | Directly money: Azure OpenAI bills per token |
 | A4 | Audit trail | Accountability: who sent what kind of request, with which outcome |
 | A5 | Signing identity and published images | What runs must be what was built and tested on `main` |
 | A6 | Deploy identity (`id-slg-deploy`) and Terraform state | Control over the whole Azure deployment |
-| A7 | Runtime identity (`id-slg-runtime`) | Reads the secrets, pulls images, writes telemetry |
+| A7 | Runtime identity (`id-slg-runtime`) | Reads the secrets, pulls images, calls Azure OpenAI, writes telemetry |
 | A8 | Availability of the gateway and of guardrails | Applications depend on it; fail closed means guardrails down = gateway down |
 | A9 | Telemetry | Needed to detect and investigate incidents; must itself not leak A1 |
 
@@ -84,8 +84,8 @@ flowchart LR
         end
     end
 
-    subgraph external[External provider]
-        provider([LLM provider<br/>X4])
+    subgraph external[Azure OpenAI · EU data zone]
+        provider([Model deployment<br/>X4])
     end
 
     subgraph azure[Azure services, reached with managed identity]
@@ -103,7 +103,7 @@ flowchart LR
     client -->|"1 HTTPS, key or JWT · TB1"| gw
     gw -->|"2 segments · TB2"| gr
     gr -->|"3 redacted segments, findings · TB2"| gw
-    gw -->|"4 redacted prompt · TB3"| provider
+    gw -->|"4 redacted prompt, Entra ID token · TB3"| provider
     provider -->|"5 completion · TB3"| gw
     gw -->|"6 completion, redacted · TB1"| client
     kv -.->|"7 secrets as files · TB4"| gw
@@ -122,14 +122,14 @@ Each zone is a trust domain. Every arrow that crosses from one zone into another
 |---|---|---|
 | TB1 | Internet and the gateway | Container Apps ingress (HTTPS only), gateway authentication and rate limits |
 | TB2 | Gateway and guardrails | Guardrails' internal ingress; locally an internal Docker network without a route out |
-| TB3 | Gateway and the LLM provider | The provider client; everything sent is redacted first |
+| TB3 | Gateway and Azure OpenAI | Everything sent is redacted first; Entra ID token of the runtime identity (no key exists); the account admits only the apps' subnet (service endpoint), the NSG only the service tag |
 | TB4 | Apps and Azure services (Key Vault, registry, Application Insights) | Managed identity with RBAC roles; Key Vault firewall; network security group |
 | TB5 | CI and Azure | OIDC workload identity federation, trusted only for `main` of this project |
 | TB6 | Services and telemetry backends | Content-free signals; Entra ID ingestion |
 
 ## 5. Threats
 
-Status: **M** mitigated, **P** partly mitigated (residual risk in section 7), **A** accepted, **F** future (applies once a real provider exists).
+Status: **M** mitigated, **P** partly mitigated (residual risk in section 7), **A** accepted.
 
 ### 5.1 Client → gateway (flows 1, 6; TB1)
 
@@ -172,11 +172,16 @@ Status: **M** mitigated, **P** partly mitigated (residual risk in section 7), **
 
 | ID | STRIDE | Threat | Mitigation | Evidence | Status |
 |---|---|---|---|---|---|
-| T-PR-01 | I | The provider keeps or trains on prompts | Prompts are redacted before they leave; placeholders are not re-hydrated, so no mapping exists to leak | [ADR-0004](adr/0004-no-prompt-persistence.md), [architecture.md](architecture.md) §4 | P |
+| T-PR-01 | I | The provider keeps or trains on prompts | Prompts are redacted before they leave; placeholders are not re-hydrated, so no mapping exists to leak. Azure OpenAI does not use prompts or completions to train models; Data Zone Standard keeps processing in the EU data zone | [ADR-0004](adr/0004-no-prompt-persistence.md), [ADR-0017](adr/0017-azure-openai-provider.md), `infra/platform/openai.tf` (`DataZoneStandard`), [architecture.md](architecture.md) §4 | P |
 | T-PR-02 | T, I | X4: the completion carries personal data or injected instructions | Every completion is inspected (direction `output`) and personal data in it is redacted; size limits apply. Output is **not** checked for injection: instructions in a completion are aimed at whoever acts on it, so downstream systems must treat model output as untrusted | [ADR-0005](adr/0005-guardrails-fail-closed.md), `test_service.py` (`test_output_is_redacted_too`, `test_does_not_check_output_for_injection`) | P |
-| T-PR-03 | D | Provider slow or down | Timeout and retry with jitter; failures map to 502; the reserved budget is released when nothing reached the provider | `ProviderFailureTests.cs`, `ChatServiceTests.cs` | M |
-| T-PR-04 | S | The gateway talks to an impostor provider | TLS to the provider's endpoint; Azure OpenAI with managed identity planned | — | F |
-| T-PR-05 | I | Provider credentials leak | No provider credentials exist yet; the plan is managed identity for Azure OpenAI, Key Vault for others | — | F |
+| T-PR-03 | D | Provider slow, throttling or down | 60 s per attempt, 120 s in total, 2 retries honouring `Retry-After`, circuit breaker; the library's own retries are off, so attempts do not multiply. Failures map to 502 by kind; the reservation is released when nothing was billed | [ADR-0017](adr/0017-azure-openai-provider.md), `AzureOpenAIRegistration.cs`, `AzureOpenAIRegistrationTests.cs`, `ProviderFailureTests.cs`, `ChatServiceTests.cs` | M |
+| T-PR-04 | S | The gateway talks to an impostor provider | HTTPS only (an `http` endpoint stops the app at startup); the endpoint is the account's own, read by Terraform from Azure's management plane, not typed in; TLS validates `*.openai.azure.com` | [ADR-0017](adr/0017-azure-openai-provider.md), `AzureOpenAIOptions.cs` (validator), `AzureOpenAIOptionsValidatorTests.cs`, `infra/apps/main.tf` | M |
+| T-PR-05 | I | Provider credentials leak | None exist: the account has local authentication disabled, an Azure Policy denies enabling it, and Terraform refuses to deploy against an account that accepts keys. The gateway gets a short-lived Entra ID token for its managed identity, whose role allows inference only | [ADR-0017](adr/0017-azure-openai-provider.md), `infra/platform/openai.tf`, `bootstrap.sh` (`deny-ai-local-auth`, `Cognitive Services OpenAI User`), `infra/apps/main.tf` (postcondition), `AzureOpenAIRegistrationTests.cs` | M |
+| T-PR-06 | I | The provider's error messages, which can quote the prompt, reach logs, spans or audit events | The adapter translates every exception into a failure kind and HTTP status, without the message and without the original as inner exception; a content-filter decision is read from the error **code** only | [ADR-0004](adr/0004-no-prompt-persistence.md), `AzureOpenAIErrors.cs`, `AzureOpenAIProviderTests.cs` (a sentinel in every error body never appears in an exception) | M |
+| T-PR-07 | I | Azure retains redacted prompts and completions temporarily for abuse monitoring, with possible human review of flagged content | Only redacted content can be retained; it stays in the EU data zone. Switching abuse monitoring off needs Microsoft's approval and is not requested | [ADR-0017](adr/0017-azure-openai-provider.md) | A |
+| T-PR-08 | D | X2 or X3 drives up the provider bill ("denial of wallet") | Per-client daily token budget, reserved before the call and charged with the provider's actual usage, including tokens billed without an answer (refusals, `output-limit-reached`); the deployment's capacity (10,000 tokens per minute) is a hard ceiling on Azure's side | [ADR-0017](adr/0017-azure-openai-provider.md), `BudgetTests.cs`, `ChatServiceTests.cs`, `infra/platform/variables.tf` (`openai_capacity_k_tpm`) | M |
+| T-PR-09 | T | The model changes underneath the gateway (a new version with other behaviour) | `NoAutoUpgrade`: a model or version change is a merge request to the infrastructure; clients name an alias, never a deployment | [ADR-0017](adr/0017-azure-openai-provider.md), `infra/platform/openai.tf`, `ModelCatalogTests.cs` | M |
+| T-PR-10 | E, I | A compromised container calls the model directly, bypassing guardrails, or reaches another tenant's Azure AI account through the service tag | The runtime identity may call our account; nothing in the network prevents a compromised gateway or guardrails process from doing so. The NSG admits the whole `CognitiveServicesManagement` tag, in every region | `infra/platform/network.tf` | P |
 
 ### 5.5 Key Vault and secrets (flow 7; TB4)
 
@@ -206,7 +211,7 @@ Status: **M** mitigated, **P** partly mitigated (residual risk in section 7), **
 | T-CI-05 | I | Secrets committed to the repository | Secret Detection on every MR; the gate fails on any finding; full-history scan before going public | [ADR-0012](adr/0012-ci-quality-and-security-gates.md), `security_gate.py` | P |
 | T-CI-06 | I | Pipeline logs reveal identifiers | Only identifiers, no secrets (Azure IDs as visible CI variables by design); job logs to be restricted to members before going public | SECURITY.md | P |
 | T-CI-07 | T | The Terraform state is altered or read | State storage with Entra ID only (shared keys disabled), versioning, soft delete, delete lock; only the deploy identity has data access | [ADR-0014](adr/0014-azure-container-apps-deployment.md), `infra/bootstrap/bootstrap.sh` | M |
-| T-CI-08 | D | Tear-down leaves the pipeline unable to redeploy | Destroy limited to the app layer; `prevent_destroy` on registry, Key Vault, workspace and environment; runbook tested from zero | [ADR-0015](adr/0015-platform-and-app-layers.md), [runbook](runbooks/azure-from-scratch.md) | M |
+| T-CI-08 | D | Tear-down leaves the pipeline unable to redeploy | Destroy limited to the app layer (environment and apps, [ADR-0018](adr/0018-environment-on-demand.md)); `prevent_destroy` on registry, Key Vault, workspace and the Azure OpenAI account; runbook tested from zero | [ADR-0015](adr/0015-platform-and-app-layers.md), [runbook](runbooks/azure-from-scratch.md) | M |
 
 ### 5.8 Telemetry and audit (flow 8; TB6)
 
@@ -225,6 +230,7 @@ Borrowed from LINDDUN: where could a person become identifiable, linkable or exp
 - **Content** (names, e-mail addresses, IBANs in prompts and completions) exists only in memory for the duration of one request. It is not logged, not audited, not in telemetry, not stored: T-GW-12, T-TE-01, [ADR-0004](adr/0004-no-prompt-persistence.md).
 - **Detected values** never leave guardrails: findings carry type and count only.
 - **Undetected values** (free-form names and addresses, see section 7) reach the provider. This is the main privacy gap.
+- **At the provider**, Azure OpenAI may keep prompts and completions temporarily for abuse monitoring, in the EU data zone (T-PR-07). What it can keep is what the gateway sent: redacted, apart from the undetected values above.
 - **Client identifiers** appear in audit events and metrics. They identify an application, not a person.
 - **IP addresses** are used in memory for rate limiting and masked by Application Insights; they are not part of audit events.
 - **Linkability:** the trace ID links an audit event to its spans and log lines, all of them content-free.
@@ -234,13 +240,13 @@ Borrowed from LINDDUN: where could a person become identifiable, linkable or exp
 | Rank | Risk | Threats | Why it remains | Next step |
 |---|---|---|---|---|
 | 1 | Prompt injection is detected heuristically and can be bypassed; completions are not checked for it | T-GW-11, T-PR-02 | No detector catches all injection; the gateway reduces risk, it does not remove it | Downstream systems must treat model output as untrusted; classifier-based detection as an option |
-| 2 | Personal data the detectors do not know (names, free-form addresses) reaches the provider | T-GW-12, T-PR-01 | Deterministic detectors by design | Named-entity detection behind the same interface |
+| 2 | Personal data the detectors do not know (names, free-form addresses) reaches the provider, and may be retained there for abuse monitoring | T-GW-12, T-PR-01, T-PR-07 | Deterministic detectors by design; abuse monitoring is Microsoft's default | Named-entity detection behind the same interface; modified abuse monitoring for a production tenant |
 | 3 | API keys are bearer credentials | T-GW-03 | Whoever holds one can use it until it is replaced | Entra ID tokens for clients that can use them; key expiry |
 | 4 | Whoever can deploy can read the secrets; one maintainer | T-KV-04, T-CI-04 | Inherent to deploying code that uses secrets; no second reviewer | Required approvals once there is a team |
 | 5 | Telemetry and audit can be blinded by exhausting the daily cap | T-TE-03 | A distributed flood is not stopped at the gateway | An alert on the cap; a separate audit sink |
 | 6 | Guardrails trusts any caller inside the environment | T-GR-01 | Internal ingress only, no service authentication | Service-to-service authentication (managed identity token) |
 | 7 | Rate limits and budgets are per replica, in memory | T-GW-06, T-GW-07 | Up to two replicas, reset on restart | Shared store behind the same interfaces |
-| 8 | Outbound rules use service tags, not private endpoints | T-GR-06 | Private endpoints need the registry's Premium tier | Private endpoints and a firewall at team scale |
+| 8 | Outbound rules use service tags, not private endpoints: `Storage.WestEurope` and `CognitiveServicesManagement` (all regions) include other customers' accounts | T-GR-06, T-PR-10 | Private endpoints need the registry's Premium tier and cost a monthly fee each | Private endpoints and a firewall at team scale |
 | 9 | Audit records are not tamper-evident | T-TE-04 | Stored in Log Analytics only | An immutable copy (storage with a retention policy) |
 | 10 | Container Apps cannot enforce a read-only root file system or dropped capabilities | T-GW-16 | Platform limitation | — |
 
@@ -248,4 +254,4 @@ Borrowed from LINDDUN: where could a person become identifiable, linkable or exp
 
 - A change to a component, a data flow, a trust boundary or an asset updates this document in the same merge request.
 - New mitigations need evidence before their status becomes **M**.
-- *Future* threats move into the tables when a real provider is added.
+- A new provider gets its own threats (`T-PR-…`) with its ADR, before it is deployed.

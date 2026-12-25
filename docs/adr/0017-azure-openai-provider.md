@@ -1,6 +1,6 @@
 # ADR-0017: Azure OpenAI as the first real provider
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-25, for v1.1.0; verified in Azure, see [Verification](#verification))
 - **Date:** 2026-12-21
 
 ## Context
@@ -34,14 +34,14 @@ The first real provider has to keep the project's promises:
 
 - The account has **local authentication disabled** (`local_auth_enabled = false`) and a custom subdomain, which Entra ID requires.
 - **Azure Policy** *Azure AI Services resources should have key access disabled* (`71ef260a-8f18-47b7-abcb-62d0673d94dc`) in **Deny** mode on the platform resource group, as for the registry, Key Vault and Application Insights: a key-enabled account cannot be created, not even by the pipeline.
-- `id-slg-runtime` gets **Cognitive Services OpenAI User** on this one account: inference calls, nothing else (no deployments, no keys, no fine-tuning). Assigned in `bootstrap.sh`, like its other roles.
+- `id-slg-runtime` gets **Cognitive Services OpenAI User**: inference calls, nothing else (no deployments, no keys, no fine-tuning). Assigned in `bootstrap.sh` on the platform resource group, like its other roles, because the bootstrap runs before the account exists; the group holds exactly this one Azure AI account.
 - The gateway uses `ManagedIdentityCredential` with the runtime identity's client ID, the same pattern as the Azure Monitor exporter (ADR-0016). No `DefaultAzureCredential`: in Azure there is exactly one acceptable credential, and probing others only widens the attack surface.
 - `bootstrap.sh` also registers the resource provider `Microsoft.CognitiveServices`.
 
 ### Network path
 
 - **Service endpoint `Microsoft.CognitiveServices`** on `snet-apps`, and on the account **network ACLs with `default_action = "Deny"`**, admitting only that subnet: the same, free pattern as the Key Vault firewall. The endpoint stays public in name, but only our subnet gets through, on top of Entra ID.
-- **NSG:** one outbound allow rule for the service tag that contains the account's endpoint. Which tag that is (Microsoft's documentation names both `CognitiveServicesFrontend` and `CognitiveServicesManagement`) is checked, not assumed: resolve the account's host name and look the address up in `az network list-service-tags --location westeurope`. The ADR is updated with the result.
+- **NSG:** one outbound allow rule for the service tag that contains the account's endpoint. Which tag that is (Microsoft's documentation names both `CognitiveServicesFrontend` and `CognitiveServicesManagement`) is checked, not assumed: resolve the account's host name and look the address up in `az network list-service-tags --location westeurope`. Result: **`CognitiveServicesManagement`** (see [Verification](#verification)).
 - **Private endpoint: not now.** It would also hide the endpoint's public address, but it adds a monthly charge and a private DNS zone. Residual risk, as for the registry (ADR-0014): the service tag covers every customer's Azure OpenAI endpoint in the tag, so a compromised container could reach an attacker's account there. The NSG still blocks the open internet.
 
 ### Cost
@@ -54,8 +54,9 @@ The first real provider has to keep the project's promises:
 - **Provider selection** stays a startup setting (`Llm:Provider`): `Mock` or `AzureOpenAI`. Unknown values stop the app (as today). `AzureOpenAI` requires endpoint and model allowlist; missing values stop the app at startup.
 - **SDK:** the official OpenAI .NET library against the Azure OpenAI **v1 endpoint** (`https://<account>.openai.azure.com/openai/v1/`), with an Entra ID bearer-token policy. The v1 API needs no `api-version` parameter; the library is the one Microsoft points to for chat completions.
 - **Model allowlist:** `Llm:Models` maps the public names clients may send to deployment names, for example `"default": "<deployment>"`. A request for a name not on the list is rejected with **400** before any guardrails or provider work. Until now the name was passed through; with a real provider an arbitrary name would be an error at best, and the choice of model is a cost and policy decision, not the client's.
-- **Content filter:** Azure applies its default content filter. A prompt rejected by it becomes a new outcome, *rejected by provider* (**422**, reason `provider_content_filter`), audited like a guardrails block; a completion cut by the filter (`finish_reason = content_filter`) is treated the same way. Nothing of the filter's response text is kept (ADR-0004).
-- **Failures** (timeouts, 429, 5xx) keep the existing mapping to 502, with the exception type only. The resilience settings (attempt and total timeout, retries) are set for a real model's latency.
+- **Content filter:** Azure applies its default content filter. A prompt rejected by it becomes a new outcome, *refused by provider* (**422**, problem type `provider-refused`, `direction` and `reason` = `content_filter`), audited as `provider_refused`; a completion cut by the filter (`finish_reason = content_filter`) is treated the same way, with direction `output`. A model that declines on its own (a refusal message instead of content) gets the reason `model_refusal`. Nothing of the provider's response text is kept (ADR-0004).
+- **Output limit:** reasoning models spend part of `max_tokens` before they write. A completion that used all of it without any text (`finish_reason = length`) is the client's own limit, not a provider failure: **422**, problem type `output-limit-reached`, with the limit and a hint; the billed tokens are charged.
+- **Failures** (timeouts, 429, 5xx) keep the existing mapping to 502, with the failure kind only: the library copies the provider's error text, which can quote the prompt, into its exceptions, so the adapter translates every exception without its message and without keeping it as inner exception. The resilience settings are set for a real model's latency: 60 s per attempt, 120 s in total, 2 retries honouring `Retry-After`, a circuit breaker; the library's own retries and timeout are switched off, so one pipeline owns them.
 - **Telemetry:** `gen_ai.provider.name = azure.ai.openai`; requested and responded model names; token usage from the response. Still no content (ADR-0016).
 
 ### Where it does not run
@@ -63,6 +64,18 @@ The first real provider has to keep the project's promises:
 - **CI never calls the model:** MR pipelines have no Azure access (ADR-0008), and a test that spends money or depends on a model's answer is not a test. The provider is tested against an HTTP-level fake that returns recorded response shapes (success, content filter, 429, 5xx, malformed).
 - **Locally, Mock stays the default.** The dev container has no Azure identity by design.
 - **In Azure**, `apps-apply` already checks `/healthz`; a manual chat request after the first deployment confirms the path end to end (runbook).
+
+## Verification
+
+In Azure, after the infrastructure and the gateway were deployed:
+
+| What | How | Result |
+|---|---|---|
+| Model | `az cognitiveservices model list` (see above), 21 Dec 2026 | `gpt-5.4-mini`, version `2026-03-17`, Data Zone Standard, generally available, retirement 21 Sep 2027 |
+| Service tag of the endpoint | The account's host name resolved, the address looked up in `az network list-service-tags --location westeurope`, 22 Dec 2026 | In `AzureCloud`, `AzureCloud.westeurope` and `CognitiveServicesManagement`; the last is the narrowest and has no regional variant |
+| Token scope | First chat request through the gateway, 23 Dec 2026 | The default `https://cognitiveservices.azure.com/.default` works with the managed identity |
+| End to end | The same request with an e-mail address in the prompt | `200`, model reported as `gpt-5.4-mini-2026-03-17`; guardrails reported `EMAIL` on input, so the model received `<EMAIL_1>` |
+| Output limit | A request with `max_tokens: 200`, 25 Dec 2026 | Reasoning used the whole limit without text; reported as a 502 at the time, which led to the `output-limit-reached` outcome above |
 
 ## Alternatives considered
 
@@ -80,12 +93,9 @@ The first real provider has to keep the project's promises:
   - Processing stays in the EU, with no key anywhere and no fixed cost.
   - Model choice is explicit, reviewed and auditable.
 - Negative / accepted trade-offs:
-  - **Abuse monitoring:** Azure may retain prompts and completions temporarily for abuse monitoring; there is no self-service way to switch it off. What it can retain has already been redacted by the gateway. Recorded as an accepted residual risk in the threat model.
+  - **Abuse monitoring:** Azure may retain prompts and completions temporarily for abuse monitoring, within the data zone; switching it off (*modified abuse monitoring*) needs Microsoft's approval and is not self-service. Earlier versions of Microsoft's documentation named up to 30 days; the current one names no period. What it can retain has already been redacted by the gateway. Recorded as an accepted risk in the threat model (T-PR-07).
   - **Content filter outages:** Azure's filter can reject legitimate requests (false positives); visible to the client as 422 with its own reason, and in the metrics.
   - **Model retirement:** models in the EU data zone are retired on Microsoft's schedule; changing the model is a merge request touching infrastructure and allowlist.
-  - **Service tag breadth:** as for the registry, the outbound rule admits the whole service tag, not just our account.
-- Follow-ups:
-  - Infrastructure: account, deployment, network ACL, NSG rule (`infra/platform`); role, policy and provider registration (`bootstrap.sh`).
-  - Gateway: provider, allowlist, content-filter outcome, tests.
-  - Threat model, OWASP mapping, architecture, README, SECURITY.md; runbook for the first end-to-end check.
-  - v1.2: Claude as second provider with residency-based routing.
+  - **Service tag breadth:** as for the registry, the outbound rule admits the whole service tag, not just our account; `CognitiveServicesManagement` has no regional variant, so it covers Azure AI services in every region.
+- Implemented in v1.1.0: account, deployment, network ACL, NSG rule (`infra/platform`); role, policy and provider registration (`bootstrap.sh`); the app settings (`infra/apps`); the provider, allowlist, refusal and output-limit outcomes with tests (`services/gateway`); threat model, OWASP mapping, architecture, README, SECURITY.md; runbook A8.
+- Follow-up: v1.2, Claude as second provider with residency-based routing.
