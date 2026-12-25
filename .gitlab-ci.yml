@@ -601,6 +601,10 @@ platform-plan:
 platform-apply:
   extends: [.terraform, .azure-oidc]
   stage: infra
+  # Longer than the template's 20 minutes: creating or deleting the Container Apps environment
+  # (ADR-0018) alone took more than 18 minutes on 25 Dec 2026. A job stopped by its timeout leaves
+  # Azure working on and Terraform's state behind; see docs/runbooks/azure-from-scratch.md, part B.
+  timeout: 60 minutes
   variables:
     TF_LAYER: platform
   needs:
@@ -640,6 +644,10 @@ apps-plan:
 apps-apply:
   extends: [.terraform, .azure-oidc]
   stage: infra
+  # Longer than the template's 20 minutes: creating or deleting the Container Apps environment
+  # (ADR-0018) alone took more than 18 minutes on 25 Dec 2026. A job stopped by its timeout leaves
+  # Azure working on and Terraform's state behind; see docs/runbooks/azure-from-scratch.md, part B.
+  timeout: 60 minutes
   variables:
     TF_LAYER: apps
   needs:
@@ -670,6 +678,10 @@ apps-apply:
 apps-destroy:
   extends: [.terraform, .azure-oidc]
   stage: infra
+  # Longer than the template's 20 minutes: creating or deleting the Container Apps environment
+  # (ADR-0018) alone took more than 18 minutes on 25 Dec 2026. A job stopped by its timeout leaves
+  # Azure working on and Terraform's state behind; see docs/runbooks/azure-from-scratch.md, part B.
+  timeout: 60 minutes
   variables:
     TF_LAYER: apps
   needs:

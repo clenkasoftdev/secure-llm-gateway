@@ -95,7 +95,7 @@ The script opens the vault's firewall for your IPv4 address while it runs and cl
 In the same pipeline as A4: **Retry** `publish-gateway-image` and `publish-guardrails-image`. A retried job reads the CI variables anew, so it now copies to the new registry. Then:
 
 1. `apps-plan` runs by itself: **creates** the Container Apps environment and its diagnostic setting, `guardrails` and `gateway`.
-2. Start **`apps-apply`** by hand. About 10 to 15 minutes, mostly the environment. It ends with the empty-plan check and `Gateway healthy: https://gateway.<domain>`; `Outputs:` lists `gateway_url` and `environment_default_domain`.
+2. Start **`apps-apply`** by hand. 10 to 20 minutes, mostly the environment. It ends with the empty-plan check and `Gateway healthy: https://gateway.<domain>`; `Outputs:` lists `gateway_url` and `environment_default_domain`.
 
 If `apps-plan` stays skipped, or the pipeline is too old to retry (artifacts expired), start a new one with **Run pipeline**: `platform-plan` then shows no changes, and publish and apps run normally.
 
@@ -137,13 +137,21 @@ Expect, per chat request, rows from `[secure-llm-gateway]/gateway` and `secure-l
 
 The environment and both apps exist only while you test ([ADR-0018](../adr/0018-environment-on-demand.md)): the environment's load balancer and public IPs cost about 20 EUR a month even with no replica running. Registry, Key Vault, network, logs and Azure OpenAI stay.
 
-1. **Stop:** in any pipeline on `main`, open **`apps-destroy`** by its name (not the play button), set the input **`confirm`** to `destroy`, and select **Run job**. With the default (`no`) the job refuses. Removing the environment takes several minutes.
+1. **Stop:** in any pipeline on `main`, open **`apps-destroy`** by its name (not the play button), set the input **`confirm`** to `destroy`, and select **Run job**. With the default (`no`) the job refuses. Removing the environment takes 20 minutes or more.
 2. **Check**, as Owner in WSL: both commands print nothing.
    ```bash
    az resource list --resource-group rg-slg-prod-apps --query "[].name" -o tsv
    az group list --query "[?starts_with(name, 'ME_cae-slg-prod')].name" -o tsv   # the environment's managed group
    ```
 3. **Start:** **Run pipeline** on `main`, then `apps-plan` (creates the environment and both apps) and **`apps-apply`**, as in A7. Then A8, with the **new** domain.
+
+**If an apply or destroy job ends at its timeout** (`execution took longer than …`): Terraform stops waiting, but Azure finishes the operation it started, and the state still describes the moment before. Do **not** retry the job: its saved plan is stale. Instead:
+
+1. Wait until Azure is done, as Owner in WSL. For the environment, this prints nothing once it is gone:
+   ```bash
+   az resource list --resource-type Microsoft.App/managedEnvironments --query "[].{name:name, group:resourceGroup, state:properties.provisioningState}" -o table
+   ```
+2. **Run pipeline** on `main`. Its plans read Azure anew: a resource that is gone is dropped from the state, one that was half created shows up as a change. Read the plan, then apply.
 
 ---
 
