@@ -61,6 +61,11 @@ resource "azurerm_container_app" "guardrails" {
     min_replicas = 0
     max_replicas = 2
 
+    # Scale back to zero 10 minutes after the last request instead of the default 5: during a test
+    # session, pauses between calls rarely cost a cold start (about 70 s for both apps), and an idle
+    # app still costs nothing after that.
+    cooldown_period_in_seconds = 600
+
     container {
       name   = "guardrails"
       image  = var.guardrails_image
@@ -156,6 +161,11 @@ resource "azurerm_container_app" "gateway" {
     min_replicas = 0
     max_replicas = 2
 
+    # Scale back to zero 10 minutes after the last request instead of the default 5: during a test
+    # session, pauses between calls rarely cost a cold start (about 70 s for both apps), and an idle
+    # app still costs nothing after that.
+    cooldown_period_in_seconds = 600
+
     # All app secrets as files: /run/secrets/<secret name>, read by the gateway (MountedSecrets).
     volume {
       name         = "secrets"
@@ -194,16 +204,21 @@ resource "azurerm_container_app" "gateway" {
         value = local.guardrails_url
       }
 
-      # Scale to zero: guardrails may need a cold start before it answers. Longer than the local
-      # defaults (2 s / 5 s), still failing closed with 503 if guardrails does not answer at all.
+      # Scale to zero: the first request after idle waits while Container Apps starts a guardrails
+      # replica. Measured 25 Dec 2026: replica scheduled at +0 s, image pulled and container started
+      # at +18 s, then the app's own start. The former 10 s / 20 s gave up before it was ready.
+      # 30 s / 60 s are the maximums the gateway accepts (GuardrailsOptions), and the retry now waits
+      # for the same replica instead of giving up. Still fail closed: no answer means 503. Trade-off:
+      # if guardrails is down rather than cold, callers wait up to 60 s for that 503 until the
+      # circuit breaker opens.
       env {
         name  = "Guardrails__AttemptTimeout"
-        value = "00:00:10"
+        value = "00:00:30"
       }
 
       env {
         name  = "Guardrails__TotalTimeout"
-        value = "00:00:20"
+        value = "00:01:00"
       }
 
       # The model behind the API (ADR-0017): Azure OpenAI with the runtime identity. No key exists;
